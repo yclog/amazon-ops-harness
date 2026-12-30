@@ -6,10 +6,11 @@ description: 亚马逊精铺 Listing 生产、五点/长描迭代、人工字段
 # Listing 生产工作流（02-listing）
 
 ## 执行前必读
-1. `knowledge/rules/listing_rules.md`
-2. `knowledge/examples/listing_good_bad.md`（优先对齐她认可的五点分工与反例）
-3. `products/<ASIN>/facts.md`（若已建档）
-4. 修改任何 Excel 时必须遵守 `skills/xlsx-safe/SKILL.md`。
+1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
+2. `knowledge/rules/listing_rules.md`
+3. `knowledge/examples/listing_good_bad.md`（优先对齐她认可的五点分工与反例）
+4. `products/<ASIN>/facts.md`（若已建档）
+5. 修改任何 Excel 时必须遵守 `.agents/skills/xlsx-safe/SKILL.md`。
 
 ## 核心步骤
 1. **建立本品事实表**：从产品图、1688 规格选项、已知差异和 1–3 个同款竞品建立本品事实；严禁把上一款商品或竞品未证实的参数当作本品事实。

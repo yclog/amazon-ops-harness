@@ -6,8 +6,9 @@ description: Amazon 欧洲站精铺选品初筛、公司利润模型测算与 16
 # 选品工作流（01-selection）
 
 ## 执行前必读
-1. `knowledge/rules/selection_rules.md`
-2. 若涉及未决口径（如禁用类目 G06、ABA/CPC 门槛 G07、报价计量单位 G10），查阅 `knowledge/open_questions.md` 并按 `98-business-grill` 处理。
+1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
+2. `knowledge/rules/selection_rules.md`
+3. 若涉及未决口径（如禁用类目 G06、ABA/CPC 门槛 G07、报价计量单位 G10），查阅 `knowledge/open_questions.md` 并按 `98-business-grill` 处理。
 
 ## 核心步骤
 1. **数据对齐**：按精确 ASIN 关联公司候选表、卖家精灵快照与历史月表，分开子体、商品行父体与去重父体，绝不混批累加。

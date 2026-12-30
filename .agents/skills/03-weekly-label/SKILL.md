@@ -6,8 +6,9 @@ description: 亚马逊在售商品周打标（B1–B4）、30天复核与异常�
 # ASIN 周打标工作流（03-weekly-label）
 
 ## 执行前必读
-1. `knowledge/rules/weekly_label_rules.md`
-2. 遵守 `skills/xlsx-safe/SKILL.md`，保留原导入模板前 9 列与原有格式。
+1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
+2. `knowledge/rules/weekly_label_rules.md`
+3. 遵守 `.agents/skills/xlsx-safe/SKILL.md`，保留原导入模板前 9 列与原有格式。
 
 ## 核心步骤
 1. **严格匹配键**：按 `店铺 + 国家 + ASIN` 精确匹配本周 7 天表、同截止日 30 天表、紧邻不重叠前 7 天表；出现重复键立即停止提示，禁止平均毛利率。

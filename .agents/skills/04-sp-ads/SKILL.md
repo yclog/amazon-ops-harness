@@ -6,9 +6,10 @@ description: 领星 SP 广告复查、搜索词扩词筛选、按标准模板拆
 # SP 广告复查与扩词工作流（04-sp-ads）
 
 ## 执行前必读
-1. `knowledge/rules/sp_ads_rules.md`
-2. `knowledge/examples/ads_term_judgments.md`
-3. `products/<ASIN>/facts.md` 与 `products/<ASIN>/ads_ledger.jsonl`（先看库存、季节性与历史调价，防断货期乱加预算）
+1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
+2. `knowledge/rules/sp_ads_rules.md`
+3. `knowledge/examples/ads_term_judgments.md`
+4. `products/<ASIN>/facts.md` 与 `products/<ASIN>/ads_ledger.jsonl`（先看库存、季节性与历史调价，防断货期乱加预算）
 
 ## 核心步骤
 1. **确定性去重与安全线扫描**：

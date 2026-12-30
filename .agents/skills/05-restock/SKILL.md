@@ -6,8 +6,9 @@ description: 亚马逊备货缺口测算、消除待调仓重复扣减与季节�
 # 备货与库存预警工作流（05-restock）
 
 ## 执行前必读
-1. `knowledge/rules/restock_rules.md`
-2. 目标商品的 `products/<ASIN>/facts.md`（检查是否季节品/节日品/停售品）
+1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
+2. `knowledge/rules/restock_rules.md`
+3. 目标商品的 `products/<ASIN>/facts.md`（检查是否季节品/节日品/停售品）
 
 ## 核心步骤
 1. **调用确定性计算脚本**：运行 `tools/restock_calc.py` 汇总分段销量与库存快照（每个 ASIN 库存只取一次，负缺口归零）。
