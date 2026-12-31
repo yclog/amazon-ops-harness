@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Deterministic restock calculator supporting Lingxing .xlsx/.csv and .json inputs."""
+"""Hardened restock calculator: no silent zero-fill, duplicate-header rejection, site-scoped & order-invariant."""
 
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from kernel.release_gate import verify_protected_intact
+
 COL_ALIASES = {
+    "store": ["store", "店铺"],
+    "site": ["site", "站点", "国家"],
     "asin": ["asin", "ASIN"],
     "weekly_sales": ["weekly_sales", "周销", "周销量", "近7天销量", "7天销量", "销量"],
     "prev_weekly_sales": ["prev_weekly_sales", "前周销量", "上周销量", "前7天销量"],
@@ -21,38 +29,58 @@ COL_ALIASES = {
 }
 
 SEASONAL_KEYWORDS = ("节日", "季节", "圣诞", "万圣", "seasonal", "holiday", "christmas")
+TRUE_TOKENS = {"true", "1", "yes", "y", "是", "对"}
+FALSE_TOKENS = {"false", "0", "no", "n", "否", "不是", ""}
 
 
-def to_float(val, default=0.0):
-    if val is None or str(val).strip() in ("", "-", "--", "None"):
-        return default
-    s = str(val).strip().replace(",", "").replace("%", "")
+def to_float_or_none(val) -> float | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    if s in ("", "-", "--", "None", "null"):
+        return None
+    s = s.replace(",", "").replace("%", "")
     try:
         return float(s)
     except ValueError:
-        return default
+        return None
 
 
-def map_headers(headers: list[str]) -> dict[str, int]:
-    mapping = {}
+def parse_bool_strict(val) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    norm = str(val).strip().lower()
+    if norm in TRUE_TOKENS:
+        return True
+    if norm in FALSE_TOKENS:
+        return False
+    raise ValueError(f"Ambiguous boolean value for is_seasonal: {val!r}")
+
+
+def map_headers_strict(headers: list[str]) -> dict[str, int]:
     cleaned = [str(h or "").strip() for h in headers]
+    mapping: dict[str, int] = {}
     for key, aliases in COL_ALIASES.items():
-        for alias in aliases:
-            for idx, h in enumerate(cleaned):
-                if h == alias or h.lower() == alias.lower():
-                    mapping[key] = idx
-                    break
-            if key in mapping:
-                break
+        low_aliases = {a.lower() for a in aliases}
+        matches = [idx for idx, h in enumerate(cleaned) if h in aliases or h.lower() in low_aliases]
+        if len(matches) > 1:
+            raise ValueError(f"Ambiguous duplicate column header for {key!r}: indices {matches} ({[cleaned[i] for i in matches]})")
+        if len(matches) == 1:
+            mapping[key] = matches[0]
     return mapping
 
 
 def load_rows(path: Path, sheet: str | None = None) -> list[dict]:
     suffix = path.suffix.lower()
     if suffix == ".json":
-        return json.loads(path.read_text(encoding="utf-8"))
+        raw_items = json.loads(path.read_text(encoding="utf-8"))
+        # Normalize keys preserving None
+        return raw_items
 
     raw_rows = []
+    formula_rows = []
     headers = []
     if suffix == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as f:
@@ -61,118 +89,191 @@ def load_rows(path: Path, sheet: str | None = None) -> list[dict]:
                 return []
             headers = reader[0]
             raw_rows = reader[1:]
+            formula_rows = reader[1:]
     elif suffix in {".xlsx", ".xlsm"}:
         from openpyxl import load_workbook
-        wb = load_workbook(path, data_only=True)
-        ws = wb[sheet or wb.sheetnames[0]]
-        all_rows = list(ws.iter_rows(values_only=True))
-        if not all_rows:
+        wb_val = load_workbook(path, data_only=True)
+        wb_fml = load_workbook(path, data_only=False)
+        sname = sheet or wb_val.sheetnames[0]
+        all_val = list(wb_val[sname].iter_rows(values_only=True))
+        all_fml = list(wb_fml[sname].iter_rows(values_only=True))
+        if not all_val:
             return []
-        headers = [str(c or "").strip() for c in all_rows[0]]
-        raw_rows = all_rows[1:]
+        headers = [str(c or "").strip() for c in all_val[0]]
+        raw_rows = all_val[1:]
+        formula_rows = all_fml[1:]
     else:
         raise ValueError(f"Unsupported input format: {suffix}")
 
-    col_map = map_headers(headers)
+    col_map = map_headers_strict(headers)
     if "asin" not in col_map:
-        raise ValueError(f"Could not find ASIN column in headers: {headers}")
+        raise ValueError(f"Missing ASIN column in headers: {headers}")
 
-    # Aggregate segmented sales per ASIN while taking inventory snapshot only once per ASIN
-    by_asin: dict[str, dict] = {}
-    for row in raw_rows:
+    # Aggregate deterministically by (store, site, asin)
+    grouped: dict[tuple[str, str, str], dict] = {}
+    for row_idx, row in enumerate(raw_rows):
         if not row or col_map["asin"] >= len(row):
             continue
         asin = str(row[col_map["asin"]] or "").strip()
         if not asin:
             continue
+        fml_row = formula_rows[row_idx] if row_idx < len(formula_rows) else row
 
-        def get_col(k):
+        def get_val(k):
             idx = col_map.get(k)
             return row[idx] if (idx is not None and idx < len(row)) else None
 
-        wsales = to_float(get_col("weekly_sales"), 0.0)
-        tag_str = str(get_col("tag") or "").strip()
-        seasonal_flag = bool(get_col("is_seasonal")) or any(k in tag_str.lower() for k in SEASONAL_KEYWORDS)
+        def get_num_with_formula_check(k) -> tuple[float | None, bool]:
+            idx = col_map.get(k)
+            if idx is None:
+                return None, False
+            v = row[idx] if idx < len(row) else None
+            fv = fml_row[idx] if idx < len(fml_row) else None
+            if v is None and isinstance(fv, str) and fv.startswith("="):
+                return None, True
+            return to_float_or_none(v), False
 
-        if asin not in by_asin:
-            item = {
+        store = str(get_val("store") or "DEFAULT").strip()
+        site = str(get_val("site") or "DEFAULT").strip().upper()
+        key = (store, site, asin)
+
+        wsales, w_uncached = get_num_with_formula_check("weekly_sales")
+        psales, _ = get_num_with_formula_check("prev_weekly_sales")
+        avail, a_uncached = get_num_with_formula_check("available")
+        transfer, _ = get_num_with_formula_check("pending_transfer")
+
+        tag_str = str(get_val("tag") or "").strip()
+        seasonal_col = parse_bool_strict(get_val("is_seasonal")) if "is_seasonal" in col_map else False
+        seasonal_flag = seasonal_col or any(k in tag_str.lower() for k in SEASONAL_KEYWORDS)
+
+        comps = {}
+        for comp in ("fbm_sellable", "fba_sellable", "reserved", "inbound"):
+            if comp in col_map:
+                cv, _ = get_num_with_formula_check(comp)
+                comps[comp] = cv
+
+        if key not in grouped:
+            grouped[key] = {
+                "store": store,
+                "site": site,
                 "asin": asin,
                 "weekly_sales": wsales,
-                "available": to_float(get_col("available"), 0.0),
-                "pending_transfer": to_float(get_col("pending_transfer"), 0.0),
+                "prev_weekly_sales": psales if "prev_weekly_sales" in col_map else None,
+                "available": avail,
+                "pending_transfer": transfer,
                 "is_seasonal": seasonal_flag,
+                "uncached_formula": bool(w_uncached or a_uncached),
+                "inventory_conflict": False,
+                "_has_prev_col": "prev_weekly_sales" in col_map,
+                "_has_avail_col": "available" in col_map,
+                **comps,
             }
-            if "prev_weekly_sales" in col_map:
-                p = get_col("prev_weekly_sales")
-                if p is not None and str(p).strip() != "":
-                    item["prev_weekly_sales"] = to_float(p, 0.0)
-            for comp in ("fbm_sellable", "fba_sellable", "reserved", "inbound"):
-                if comp in col_map:
-                    item[comp] = to_float(get_col(comp), 0.0)
-            by_asin[asin] = item
         else:
-            by_asin[asin]["weekly_sales"] += wsales
+            item = grouped[key]
+            if wsales is not None:
+                item["weekly_sales"] = (item["weekly_sales"] or 0.0) + wsales
+            if psales is not None:
+                item["prev_weekly_sales"] = (item["prev_weekly_sales"] or 0.0) + psales
+            if item["available"] != avail:
+                item["inventory_conflict"] = True
+            if w_uncached or a_uncached:
+                item["uncached_formula"] = True
             if seasonal_flag:
-                by_asin[asin]["is_seasonal"] = True
+                item["is_seasonal"] = True
 
-    return list(by_asin.values())
+    # Sort keys for guaranteed row-order invariance (B12)
+    return [grouped[k] for k in sorted(grouped.keys())]
 
 
 def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
     results = []
     alerts = []
-    total_recommended = 0
+    total_eligible = 0
+    total_review_required = 0
+    total_raw_gap = 0
     total_if_double_deducted = 0
 
-    for row in rows:
+    # Sort deterministically by (store, site, asin)
+    ordered_rows = sorted(
+        rows,
+        key=lambda r: (str(r.get("store", "DEFAULT")), str(r.get("site", "DEFAULT")).upper(), str(r.get("asin", ""))),
+    )
+
+    for row in ordered_rows:
+        store = str(row.get("store", "DEFAULT")).strip()
+        site = str(row.get("site", "DEFAULT")).strip().upper()
         asin = str(row.get("asin", "")).strip()
-        weekly_sales = float(row.get("weekly_sales", 0) or 0)
+        weekly_sales = row.get("weekly_sales")
         prev_weekly_sales = row.get("prev_weekly_sales")
-        available = float(row.get("available", 0) or 0)
-        pending_transfer = float(row.get("pending_transfer", 0) or 0)
-        fbm = float(row.get("fbm_sellable", 0) or 0)
-        fba = float(row.get("fba_sellable", 0) or 0)
-        reserved = float(row.get("reserved", 0) or 0)
-        inbound = float(row.get("inbound", 0) or 0)
-        is_seasonal = bool(row.get("is_seasonal", False))
+        available = row.get("available")
+        pending_transfer = row.get("pending_transfer")
+        is_seasonal = parse_bool_strict(row.get("is_seasonal", False))
+        uncached_formula = bool(row.get("uncached_formula", False))
+        inv_conflict = bool(row.get("inventory_conflict", False))
 
-        components_supplied = any(k in row for k in ("fbm_sellable", "fba_sellable", "reserved", "inbound"))
-        comp_sum = fbm + fba + pending_transfer + reserved + inbound
-        available_includes_transfer = True
-        if components_supplied and abs(comp_sum - available) > 1e-6:
-            available_includes_transfer = False
-            alerts.append({
-                "asin": asin,
-                "type": "inventory_formula_mismatch",
-                "detail": f"available={available} != sum(components)={comp_sum}; verify pending_transfer definition (G24)",
-            })
+        reasons: list[str] = []
+        if uncached_formula:
+            reasons.append("uncached_excel_formula")
+        if inv_conflict:
+            reasons.append("conflicting_inventory_snapshots")
+        if available is None:
+            reasons.append("missing_available_inventory")
+        if weekly_sales is None:
+            reasons.append("missing_weekly_sales")
 
-        raw_gap = max(0.0, weekly_sales * coverage_weeks - available)
-        double_deduct_gap = max(0.0, weekly_sales * coverage_weeks - available - pending_transfer)
+        # Component reconciliation (only when all component fields are present & numeric)
+        comp_keys = ("fbm_sellable", "fba_sellable", "pending_transfer", "reserved", "inbound")
+        if available is not None and any(k in row and k != "pending_transfer" for k in comp_keys):
+            comp_vals = [float(row.get(k) or 0.0) for k in comp_keys if row.get(k) is not None]
+            if comp_vals and abs(sum(comp_vals) - float(available)) > 1e-6:
+                reasons.append("inventory_formula_mismatch(G24)")
+                alerts.append({
+                    "store": store, "site": site, "asin": asin,
+                    "type": "inventory_formula_mismatch",
+                    "detail": f"available={available} != sum(components)={sum(comp_vals)}",
+                })
 
-        needs_human_gate = False
-        reasons = []
         if is_seasonal:
-            needs_human_gate = True
             reasons.append("seasonal_item_requires_cutoff_review(G25)")
-        if prev_weekly_sales is not None and float(prev_weekly_sales) > 0:
-            ratio = weekly_sales / float(prev_weekly_sales)
-            if ratio >= 2.0 and raw_gap > 0:
-                needs_human_gate = True
-                reasons.append(f"sales_spike_{ratio:.1f}x_vs_prev_week")
 
-        rec = int(round(raw_gap))
-        total_recommended += rec
-        total_if_double_deducted += int(round(double_deduct_gap))
+        raw_gap = None
+        double_deduct_gap = None
+        if weekly_sales is not None and available is not None:
+            ws_f = float(weekly_sales)
+            av_f = float(available)
+            pt_f = float(pending_transfer or 0.0)
+            raw_gap = int(round(max(0.0, ws_f * coverage_weeks - av_f)))
+            double_deduct_gap = int(round(max(0.0, ws_f * coverage_weeks - av_f - pt_f)))
+
+            if prev_weekly_sales is not None and float(prev_weekly_sales) > 0:
+                ratio = ws_f / float(prev_weekly_sales)
+                if ratio >= 2.0 and raw_gap > 0:
+                    reasons.append(f"sales_spike_{ratio:.1f}x_vs_prev_week")
+
+        needs_human_gate = len(reasons) > 0
+        eligible_qty = 0 if needs_human_gate else (raw_gap or 0)
+        review_qty = (raw_gap or 0) if needs_human_gate else 0
+
+        total_eligible += eligible_qty
+        total_review_required += review_qty
+        if raw_gap is not None:
+            total_raw_gap += raw_gap
+        if double_deduct_gap is not None:
+            total_if_double_deducted += double_deduct_gap
 
         results.append({
+            "store": store,
+            "site": site,
             "asin": asin,
             "weekly_sales": weekly_sales,
+            "prev_weekly_sales": prev_weekly_sales,
             "available": available,
             "pending_transfer": pending_transfer,
-            "available_includes_transfer": available_includes_transfer,
-            "recommended_qty_no_double_deduct": rec,
-            "qty_if_double_deducted": int(round(double_deduct_gap)),
+            "raw_gap": raw_gap,
+            "eligible_qty": eligible_qty,
+            "review_required_qty": review_qty,
+            "recommended_qty_no_double_deduct": raw_gap,
+            "qty_if_double_deducted": double_deduct_gap,
             "needs_human_gate": needs_human_gate,
             "gate_reasons": reasons,
         })
@@ -180,23 +281,37 @@ def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
     return {
         "coverage_weeks": coverage_weeks,
         "item_count": len(results),
-        "total_recommended_qty": total_recommended,
+        "total_eligible_qty": total_eligible,
+        "total_review_required_qty": total_review_required,
+        "total_raw_gap": total_raw_gap,
         "total_if_double_deducted_qty": total_if_double_deducted,
-        "double_deduct_diff": total_recommended - total_if_double_deducted,
+        "double_deduct_diff": total_raw_gap - total_if_double_deducted,
         "alerts": alerts,
         "items": results,
     }
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Calculate restock gaps from .xlsx/.csv/.json with double-deduction guard & seasonal gate.")
-    parser.add_argument("--input", required=True, help="Path to Lingxing .xlsx/.csv or .json file")
-    parser.add_argument("--sheet", default=None, help="Optional Excel sheet name")
-    parser.add_argument("--weeks", type=float, default=8.0, help="Target coverage weeks (default 8.0)")
+    parser = argparse.ArgumentParser(description="Hardened restock calculator (v1.0).")
+    parser.add_argument("--no-boot-check", action="store_true")
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--sheet", default=None)
+    parser.add_argument("--weeks", type=float, default=8.0)
     args = parser.parse_args()
 
-    rows = load_rows(Path(args.input), sheet=args.sheet)
-    out = calculate_restock(rows, coverage_weeks=args.weeks)
+    if not args.no_boot_check:
+        ok, issues = verify_protected_intact()
+        if not ok:
+            print(json.dumps({"error": "protected_kernel_tampered", "issues": issues}, ensure_ascii=False))
+            sys.exit(1)
+
+    try:
+        rows = load_rows(Path(args.input), sheet=args.sheet)
+        out = calculate_restock(rows, coverage_weeks=args.weeks)
+    except Exception as exc:
+        print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
+        sys.exit(2)
+
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 

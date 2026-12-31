@@ -1,0 +1,18 @@
+{
+  "namespace": "listing",
+  "entity_type": "draft",
+  "schema_version": 1,
+  "description": "Structured Amazon listing draft and validation record.",
+  "required": ["product_id", "site", "title"],
+  "additionalProperties": false,
+  "properties": {
+    "product_id": {"type": "string"},
+    "site": {"type": "string", "enum": ["UK", "DE", "FR", "IT", "ES"]},
+    "title": {"type": "string"},
+    "highlights": {"type": ["string", "null"]},
+    "bullets": {"type": "array"},
+    "description_plain": {"type": ["string", "null"]},
+    "search_terms": {"type": ["string", "null"]},
+    "search_terms_utf8_bytes": {"type": ["integer", "null"], "minimum": 0, "unit": "bytes"}
+  }
+}

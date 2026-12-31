@@ -2,25 +2,46 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 
-echo [1/3] 正在拉取最新业务规则...
+echo [1/4] 正在备份并提交本地新增经验记录...
+git add memory/events/ memory/open_questions.md memory/pending_signals.jsonl 2>nul
+git diff --cached --quiet
+if errorlevel 1 (
+    for /f "tokens=1-3 delims=/ " %%a in ("%date%") do set TODAY=%%a-%%b-%%c
+    git commit -m "memory sync: %TODAY%"
+    if errorlevel 1 (
+        echo [警告] 本地提交失败，已保留原文件，请联系维护者检查。
+        pause
+        exit /b 1
+    )
+)
+
+echo [2/4] 正在安全拉取云端更新...
 git pull --rebase origin main
 if errorlevel 1 (
-    echo [提示] 拉取失败，请检查网络或联系维护者处理冲突。
+    echo [提示] 检测到同步冲突，正在自动回退到安全备份状态，不会丢失你的本地记录...
+    git rebase --abort 2>nul
+    for /f "tokens=1-3 delims=/ " %%a in ("%date%") do set BDATE=%%a%%b%%c
+    git branch "backup-local-%BDATE%-%RANDOM%"
+    echo [提示] 你的本地记录已安全备份，请截图联系维护者协助合并。
     pause
     exit /b 1
 )
 
-echo [2/3] 正在检查本地是否有新的单品档案或纠偏记录...
-git add knowledge/ products/
-git diff --cached --quiet
+echo [3/4] 正在同步到云端...
+git push origin main
 if errorlevel 1 (
-    for /f "tokens=1-3 delims=/ " %%a in ("%date%") do set TODAY=%%a-%%b-%%c
-    git commit -m "ops sync: %TODAY%"
-    echo [3/3] 正在同步到云端...
-    git push origin main
-) else (
-    echo [3/3] 本地没有新记录需要上传，已是最新状态。
+    echo [提示] 网络推送暂未成功，记录已安全保存在本机，稍后联网再双击一次即可。
+    pause
+    exit /b 1
 )
 
-echo 完成！按任意键关闭窗口。
+echo [4/4] 正在重建本地知识视图...
+python kernel/memory_store.py rebuild
+if errorlevel 1 (
+    echo [提示] 视图重建失败，请确认已安装 Python。
+    pause
+    exit /b 1
+)
+
+echo 全部同步完成！按任意键关闭窗口。
 pause >nul

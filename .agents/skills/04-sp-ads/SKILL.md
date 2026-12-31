@@ -1,24 +1,18 @@
 ---
 name: 04-sp-ads
-description: 领星 SP 广告复查、搜索词扩词筛选、按标准模板拆组出价与台账记录。
+description: 领星 SP 广告复查、多币种搜索词筛选、不兼容词隔离、拆组审批与台账记录。
 ---
 
 # SP 广告复查与扩词工作流（04-sp-ads）
 
-## 执行前必读
-1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
-2. `knowledge/rules/sp_ads_rules.md`
-3. `knowledge/examples/ads_term_judgments.md`
-4. `products/<ASIN>/facts.md` 与 `products/<ASIN>/ads_ledger.jsonl`（先看库存、季节性与历史调价，防断货期乱加预算）
+## 开工必做
+1. 运行 `python tools/context_pack.py --namespace sp_ads --product-id <product_id> --site <site>` 拉取库存覆盖天数、毛利率、不兼容词及适用策略。
+2. 若库存覆盖 `< 10` 天或处于季节末期，优先提示控预算防断货。
 
 ## 核心步骤
-1. **确定性去重与安全线扫描**：
-   - 将领星导出的 SP 搜索词表/活动表交给 `tools/sp_term_planner.py`，自动完成去重、剔除已投放旧词、按毛利率套用三档 ACOS 安全线（20%/25%/30%）。
-2. **相关性初筛与歧义隔离**：
-   - 结合 `products/<ASIN>/facts.md` 和 `knowledge/examples/ads_term_judgments.md` 预判每个新词是否适配本品（例如汽车 16 针 OBD 排除摩托/电动车词）。
-   - 明确无关词标“建议排除”，高相关词进候选，**仅把真正拿不准的 3–5 个词列给家人一眼拍板**（后期可配合 `agent-browser` 或 Skydive 前台看图验证）。
-3. **按标准建组模板出方案**：
-   - 默认模板：£5/天预算、固定竞价、广告位加价 0%；按词数拆批（避免单组词过多抢预算），每批词同时建一宽一精：**BROAD £0.35 / EXACT £0.45**。
-   - **风控红线**：只输出清晰的审批表与填单清单，由家人手动或通过 Skydive 预填领星「创建广告结构」并人工点最终提交。
-4. **回写台账（替代手写领星备注）**：
-   - 家人确认已提交后，自动追加一条结构化记录到 `products/<ASIN>/ads_ledger.jsonl`（日期、活动、词、出价、理由、复查日），并顺手生成一行极简文本方便她需要时粘贴回领星备注列。
+1. **确定性筛选与隔离**：运行 `python tools/sp_term_planner.py --terms <搜索词表> --product-id <product_id> --sku-prefix <前缀>`：
+   - 自动识别 UK/EU 金额格式（如 `€1,23`），发现混币种立即停机（退出码 `2`）。
+   - 严格分离 `eligible_terms`（唯一允许进建组草案的词）、`pending_review_terms`（超安全线或高点击待审词）与 `excluded_terms`（基于单品档案确认的不兼容词）。
+   - 缺失订单列保持未知 `null`，绝不误报 0 单。
+2. **只读审批预览**：必要时运行 `python views/render_approval.py --input <proposal.json> --output outputs/<name>.html` 生成带安全边界提示的只读审批页。
+3. **人类拍板提交**：所有广告创建与调价由家人在领星后台确认提交，随后把实际生效回执写入 `memory/events/`。

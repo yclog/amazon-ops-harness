@@ -1,19 +1,17 @@
 ---
 name: 01-selection
-description: Amazon 欧洲站精铺选品初筛、公司利润模型测算与 1688 真实报价评估。
+description: Amazon 欧洲站精铺选品初筛、双轨利润测算与 1688 报价评估。
 ---
 
 # 选品工作流（01-selection）
 
-## 执行前必读
-1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
-2. `knowledge/rules/selection_rules.md`
-3. 若涉及未决口径（如禁用类目 G06、ABA/CPC 门槛 G07、报价计量单位 G10），查阅 `knowledge/open_questions.md` 并按 `98-business-grill` 处理。
+## 开工必做
+1. 运行 `python tools/context_pack.py --namespace selection` 拉取最新有效策略与未决问题。
+2. 若撞上禁用类目（G06）、ABA/CPC 口径（G07）、报价计量单位（G10），按 `98-business-grill` 逐轮问清。
 
 ## 核心步骤
-1. **数据对齐**：按精确 ASIN 关联公司候选表、卖家精灵快照与历史月表，分开子体、商品行父体与去重父体，绝不混批累加。
-2. **双轨利润测算**：
-   - 估算模型：采购估值 = 英镑售价 × 20% × 9（人民币），内部净收入 = 售价 × 84%，贡献利润率目标 ≥ 15%。
-   - 真实报价：1688 实际单价独立记录，严格低于 60 元（`< 60`）才满足默认采购门槛（`= 60` 需人工例外，未知标“待询价”）；同步给 20/30/50 件试单货款测算。
-3. **输出交付**：每周给 3–5 款研究建议（默认 4 款），附每款的核心依据、数据缺口和待问 1688 的报价口径。
-4. **单品建档**：一旦家人拍板入选研究/试单，立即在 `products/<ASIN>_<简称>/facts.md` 创建单品档案，把成本和规格沉淀下来供下游 Listing/广告/备货复用。
+1. **精确 ASIN 对齐**：分开子体、商品行父体与去重父体，绝不混批累加不同分析批次。
+2. **双轨利润与门槛**：
+   - 估算模型与实际 1688 报价分开记录，严格 `< 60` 元符合默认采购门槛（`= 60` 需人工例外，未知标“待询价”）；列出试单货款测算。
+   - **原始表只读**，缺成本保留缺口，绝不补 0 瞎算。
+3. **建档联动**：拍板入选研究/试单后，通过 `kernel/memory_store.py record-fact --tier product_fact --namespace product --entity-type identity` 创建永久 `product_id`（即使尚无 ASIN）。

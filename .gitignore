@@ -6,4 +6,9 @@ Thumbs.db
 ~$*.xlsx
 inbox/*
 !inbox/README.md
-products/*/runs/*.tmp
+outputs/*
+!outputs/README.md
+memory/runtime/*.db*
+evolution/candidates/*
+!evolution/candidates/README.md
+evolution/backups/*

@@ -1,18 +1,17 @@
 ---
 name: 05-restock
-description: 亚马逊备货缺口测算、消除待调仓重复扣减与季节品人工复核门禁。
+description: 亚马逊备货缺口测算、重复表头与未缓存公式拦截、防待调仓二次扣减、季节品隔离。
 ---
 
 # 备货与库存预警工作流（05-restock）
 
-## 执行前必读
-1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
-2. `knowledge/rules/restock_rules.md`
-3. 目标商品的 `products/<ASIN>/facts.md`（检查是否季节品/节日品/停售品）
+## 开工必做
+1. 运行 `python tools/context_pack.py --namespace restock` 拉取最新备货策略与未决问题（G24/G25）。
 
 ## 核心步骤
-1. **调用确定性计算脚本**：运行 `tools/restock_calc.py` 汇总分段销量与库存快照（每个 ASIN 库存只取一次，负缺口归零）。
-2. **严防重复扣减**：默认核验 `可用 = FBM可售 + FBA可售 + 待调仓 + 预留 + 入库中`，**不再把待调仓重复扣减第二次**（历史差额 196 件的根因）；若源表口径变化立即报警。
-3. **季节品/异常峰值强制门禁**：
-   - 凡标记为节日/季节品（如圣诞插枝），或周销较前周暴涨 > 100% 且库存覆盖不足时，**严禁直接按 `周销 × 8` 当采购量**，必须标红并触发 L1/L2 确认节日截止日与到货周期（见 G25）。
-4. **输出审批清单**：列出需补货 ASIN、推荐区间、库存构成拆解与风险提示，由家人拍板最终下单量。
+1. **确定性算账**：运行 `python tools/restock_calc.py --input <领星表>`：
+   - 发现重复匹配表头（如两列 `可用库存`）立即停机报歧义（退出码 `2`）。
+   - 缺失可用库存或 Excel 含未缓存公式时保持 `null` 并强制隔离，绝不静默补 `0`。
+   - 严格按 `(store, site, asin)` 聚合（保证行顺序不变），消除待调仓重复扣减。
+   - **分开输出**：`eligible_qty`（允许进入常规采购汇总）、`review_required_qty`（季节品、销量暴涨、库存冲突/缺失等需人工核定项）、`raw_gap`（理论缺口）。
+2. **状态联动**：核实后的 `days_of_cover` 与 `available_stock_units` 可通过 `memory_store.py record-snapshot` 回写单品快照供广告模块预警。

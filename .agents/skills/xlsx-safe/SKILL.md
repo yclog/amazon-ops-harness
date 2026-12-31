@@ -1,17 +1,14 @@
 ---
 name: xlsx-safe
-description: 安全读写与修改 Excel 工作簿（借鉴 anthropics/skills xlsx 规范），保留原公式、样式与人工手改字段。
+description: 安全读写 Excel 工作簿规范，强制使用 kernel.artifact_guard 与 tools/excel_guard.py 保护人工格、公式与全表一致性。
 ---
 
 # 安全表格操作规范（xlsx-safe）
 
-修改任何 `.xlsx` 工作簿时，必须遵守以下铁律：
-
-1. **绝不覆盖原文件**：一律另存为带版本或日期的新文件，原始导出表只读。
-2. **局部写入，保留公式与样式**：
-   - 使用 `openpyxl` 打开原表，只更新明确授权的单元格，严禁把整张表用 `pandas.to_excel()` 重写（会摧毁公式、列宽、批注、标黄和合并单元格）。
-   - 遇到包含公式（以 `=` 开头）的单元格，严禁覆盖为硬编码计算值。
-3. **人工字段锁与 Diff 校验**：
-   - 修改前先用 `tools/excel_guard.py snapshot` 或 `patch --lock` 锁定人工已改字段（例如 Listing 表的 `U3`/`V3`）。
-   - 修改完成后必须用 `tools/excel_guard.py diff` 重新读回新旧工作簿，核对**实际变更单元格清单**，确认没有任何计划外改动。
-4. **原始精度计算**：数值判断（如毛利率 10%、贡献利润率 15%）一律按单元格原始浮点精度判断，不按 Excel 显示的四舍五入文本判断。
+1. **原始导出表只读**：绝不原地覆盖输入文件，一律另存新路径。
+2. **先快照再局部写入**：
+   - `python tools/excel_guard.py snapshot --input <原表> --output-dir outputs/snapshots`
+   - `python tools/excel_guard.py patch --input <原表> --output <新表> --lock U3,V3 --updates <JSON>`
+   - 内部由 `kernel/artifact_guard.py` 规范化坐标（拦截 `$U$3` / `U03` 等变形写法），并在保存后全表重读核验：任何锁格、允许清单外单元格或公式（即使换成另一条公式）发生变动，立刻删除损坏副本并报错退出。
+3. **差异复核**：`python tools/excel_guard.py diff --old <原表> --new <新表>`（支持全工作表与合并单元格检查）。
+4. **未缓存公式警惕**：读取数字供决策计算时，必须区分“空白/无缓存公式”与真实数字 `0`。

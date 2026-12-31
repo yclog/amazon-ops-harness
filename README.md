@@ -1,28 +1,34 @@
-# Amazon Ops Harness（亚马逊精铺运营 · 极简自进化工作区 v0.2）
+# Amazon Ops Harness（v1.0 自演进 Meta-Harness）
 
-跨平台（Mac / Windows）、跨 Agent（**Antigravity / Codex 原生通用**）的极简亚马逊精铺运营 Harness。
+跨平台（Mac / Windows）、跨 Agent（**Codex / Antigravity 原生通用**）的亚马逊欧洲站精铺运营自演进系统。经过 Gemini Carbon 与 Codex `gpt-6.3-astra (high)` 两轮独立红队架构审查收敛。
 
-## 核心特性（v0.2）
+## 核心架构（不变内核 + 可塑外壳）
 
-- **对家人完全无感**：日常只需把领星/卖家精灵导出表或新品资料放进 `inbox/`，像带助理一样自然提需求、自然吐槽“哪里不好、应该怎么改、为什么”。
-- **立即 RSI 热生效 + 防污染隔离**：日常吐槽经 `tools/rsi_recorder.py` 自动编译进 `knowledge/candidates/ACTIVE.md`，**下一轮/下个新会话起手必读、立刻生效**；回复“仅本次”可一键 `demote` 撤回，且不直接污染正式 `knowledge/rules/`。
-- **原生技能目录**：全部 11 个 Skill 遵循开放标准放在 `.agents/skills/`，Codex 与 Antigravity 均可原生懒加载与识别 `$grill-me`。
-- **原生直读领星表**：`excel_guard.py`、`html_validator.py`、`sp_term_planner.py`、`restock_calc.py` 均原生支持 `.xlsx/.csv` 与确定性校验。
-- **一键双向同步**：Windows 家人双击 `sync.cmd`、Mac 架构师运行 `./sync.sh` 即可自动拉取最新规则并回传本周纠偏记录。
+- **受保护内核**（`KERNEL.md`、`AGENTS.md`、`kernel/`、`evals/safety/`）：守住 7 条安全公理（`S01–S07`）、契约化记忆存储、Excel 独立核验、可信授权与候选门禁。
+- **可塑业务外壳**（`ROUTER.md`、`.agents/skills/`、`tools/`、`contracts/`、`views/`、`evals/workflows/`）：强模型可在 **`evolution/candidates/<run_id>/`** 隔离区内自由重写、新增或推翻重塑任何业务流程（包括最初预设的 5 条线），经四道门禁全绿后原子发版。
+- **扩大版 Grill 引擎**（`.agents/skills/98-business-grill/SKILL.md`）：跑熟活零打扰；在新增无预设流程、推翻旧流程、共创标杆考题、规则冲突溯源、清理 G01–G25 五大场景按决策树逐轮问透。
 
-## 快速开始
+## 常用命令
 
-### 1. 家人日常使用（Windows Codex）
-1. 首次拉取与安装依赖：
-   ```powershell
-   git clone https://github.com/yclog/amazon-ops-harness.git
-   cd amazon-ops-harness
-   pip install openpyxl
-   ```
-2. 用 Codex 打开本目录（自动加载 `AGENTS.md` 与 `.agents/skills/`）。
-3. 把原始导出表或新品素材放进 `inbox/`，自然对话即可；每周结束双击 **`sync.cmd`** 同步本周积累的经验。
+```bash
+# 拉取当前作用域上下文 + 检查内核完整性
+python tools/context_pack.py --namespace sp_ads --product-id uk_B0H6J67Z82
 
-### 2. 架构师周末维护（Mac Antigravity，约 10 分钟）
-1. 运行 `./sync.sh` 拉取家人本周纠偏数据。
-2. 对 Antigravity 说一句：**“跑一次周末 RSI 复盘”**（触发 `97-rsi-review`），审核 `ACTIVE.md` 里的候选规则并转正/剪枝。
-3. 运行 `./sync.sh` 推回给家人端。
+# 运行全部四道门禁（安全公理 + 业务能力 + 逐对象历史回放 + 路由防冲突）
+python kernel/eval_runner.py --all
+
+# 自演进标准流程（严禁原地改根目录）
+python kernel/release_gate.py init-candidate --id <run_id>
+# ...在 evolution/candidates/<run_id>/ 内施工（Skill 在 skills-src/）...
+python kernel/release_gate.py promote --candidate <run_id>
+
+# 检查 / 恢复未走门禁的本地脏改
+python kernel/release_gate.py check-integrity --heal
+
+# 回滚（自动清理故障版本派生快照，保留全部人工确认事实）
+python kernel/release_gate.py rollback
+```
+
+## 家人端同步
+- Windows：双击 **`sync.cmd`**（自动先提交本地事件再安全拉取、遇冲突自动建备份分支、末尾重建本地视图，绝不让家人面对 Git 报错）。
+- Mac：运行 **`./sync.sh`**。

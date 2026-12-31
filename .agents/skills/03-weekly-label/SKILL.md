@@ -1,21 +1,19 @@
 ---
 name: 03-weekly-label
-description: 亚马逊在售商品周打标（B1–B4）、30天复核与异常隔离。
+description: 亚马逊在售商品周打标（B1–B4）、30 天复核、空白与特殊标签隔离。
 ---
 
 # ASIN 周打标工作流（03-weekly-label）
 
-## 执行前必读
-1. `knowledge/candidates/ACTIVE.md`（最新热生效纠偏，优先遵守）
-2. `knowledge/rules/weekly_label_rules.md`
-3. 遵守 `.agents/skills/xlsx-safe/SKILL.md`，保留原导入模板前 9 列与原有格式。
+## 开工必做
+1. 运行 `python tools/context_pack.py --namespace weekly_label` 拉取最新有效打标策略与异常口径。
+2. 若需改写导入工作簿，遵守 `.agents/skills/xlsx-safe/SKILL.md`。
 
 ## 核心步骤
-1. **严格匹配键**：按 `店铺 + 国家 + ASIN` 精确匹配本周 7 天表、同截止日 30 天表、紧邻不重叠前 7 天表；出现重复键立即停止提示，禁止平均毛利率。
-2. **保护特殊标签**：原标签为 `铺货-B4`、新品期、节日产品、已下架等优先保留；原标签列存在但单行空白时，**标记“待复核”**，绝不盲目清空或覆盖（见 G16/G17）。
-3. **按原始精度判定 B1–B3**：
-   - B1：正毛利，周销 ≥ 5 且毛利率 ≥ 20%；或周销 > 20 且 10% < 毛利率 < 20%。
-   - B2：未命中 B1 的正毛利商品（含周销 > 20 且毛利率恰为 10%）；或周亏损/零销零利但近 30 天毛利率 > 0。
-   - B3：周亏损或零销零利，且近 30 天毛利率 < 0。
-   - 其余异常（有销零利、字段缺失、30 天未匹配等）单独隔离到「待复核」表。
-4. **回写单品档案**：把重点商品的新旧标签变化同步记录到 `products/<ASIN>/facts.md` 供广告与备货参考。
+1. **确定性脚本判定**：运行 `python tools/weekly_labeler.py --input-7d <7天表> --input-30d <30天表>`：
+   - 严格按 `(store, site, asin)` 匹配，重复主键立即停机（退出码 `2`）。
+   - 空白原标签必须隔离进入 `needs_review=True`（G16），绝不视为清除。
+   - 特殊标签（`铺货-B4`、新品、节日、已下架）原样保留（G17）。
+   - B1–B3 严格按未舍入原始浮点精度判定。
+2. **状态联动**：把核实后的新标签与 30 天毛利率经 `kernel/memory_store.py record-snapshot` 写回单品派生快照（打上 `release_id`），供下游广告与备货直接读取。
+3. **如家人决定彻底更换分级体系**：启动 `98-business-grill` + `workflow_override`，仅归档旧分档能力，继续保留空白标签保护与精度校验。

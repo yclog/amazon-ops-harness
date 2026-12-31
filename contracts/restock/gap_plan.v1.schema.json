@@ -1,0 +1,14 @@
+{
+  "namespace": "restock",
+  "entity_type": "gap_plan",
+  "schema_version": 1,
+  "description": "Deterministic restock gap calculation separating raw gap, review holds, and eligible qty.",
+  "required": ["coverage_weeks", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "coverage_weeks": {"type": "number", "minimum": 0.0, "unit": "weeks"},
+    "total_eligible_qty": {"type": "integer", "minimum": 0, "unit": "units"},
+    "total_review_required_qty": {"type": "integer", "minimum": 0, "unit": "units"},
+    "items": {"type": "array"}
+  }
+}

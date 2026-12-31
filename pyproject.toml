@@ -1,7 +1,7 @@
 [project]
 name = "amazon-ops-harness"
-version = "0.1.0"
-description = "Model-agnostic, cross-platform minimal harness for Amazon Europe operations"
+version = "1.0.0"
+description = "Self-evolving Meta-Harness for Amazon Europe operations (protected kernel + contract memory + candidate staging + expanded grill)"
 requires-python = ">=3.10"
 dependencies = [
     "openpyxl>=3.1.2",

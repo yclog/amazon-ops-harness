@@ -1,0 +1,22 @@
+{
+  "namespace": "product",
+  "entity_type": "identity",
+  "schema_version": 1,
+  "description": "Permanent internal product identity supporting pre-launch items without ASIN yet.",
+  "required": ["product_id", "title", "primary_site", "lifecycle_stage"],
+  "additionalProperties": false,
+  "properties": {
+    "product_id": {"type": "string", "meaning": "Stable internal ID independent of ASIN lifecycle"},
+    "title": {"type": "string", "meaning": "Human-readable product name"},
+    "primary_site": {"type": "string", "enum": ["UK", "DE", "FR", "IT", "ES", "EU"]},
+    "lifecycle_stage": {"type": "string", "enum": ["sourcing", "pre_launch", "launch", "mature", "clearance", "retired"]},
+    "asin": {"type": ["string", "null"], "meaning": "Marketplace ASIN once listed; null for pre-launch"},
+    "msku": {"type": ["string", "null"], "meaning": "Seller MSKU"},
+    "store": {"type": ["string", "null"], "meaning": "Store identifier"},
+    "category": {"type": ["string", "null"], "meaning": "Normalized product category"},
+    "is_seasonal": {"type": "boolean", "meaning": "True if holiday or strongly seasonal SKU"},
+    "confirmed_specs": {"type": "object", "meaning": "Objective verified hardware/packaging specifications only"},
+    "locked_cells": {"type": "array", "meaning": "Human-edited workbook cell references to protect"},
+    "incompatible_keywords": {"type": "array", "meaning": "Verified non-compatible buyer search term tokens"}
+  }
+}
