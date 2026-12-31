@@ -37,6 +37,28 @@ def commit_events(root):
     j.check(not git(root, 'status', '--porcelain'), '工作区有变动，请重试')
 
 
+def _incoming(root, base, tip):
+    additions = {}
+    for rev in git(root, 'rev-list', '--reverse', base+'..'+tip).splitlines():
+        parents = git(root, 'rev-list', '--parents', '-n', '1', rev).split()
+        j.check(len(parents) == 2, '远端合并须人工审查')
+        changes = git(root, 'diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-status', rev)
+        for line in changes.splitlines():
+            status, name = line.split('\t')
+            j.check(status == 'A' and name.startswith('memory/events/') and name not in additions, '远端含未审查变更')
+            obj = rev+':'+name
+            j.check(git(root, 'ls-tree', rev, '--', name).startswith('100644 blob ')
+                    and int(git(root, 'cat-file', '-s', obj)) < 4096, '远端记录属性异常')
+            body = git(root, 'show', obj)
+            event = j.validate(j.loads(body))
+            j.check(name == 'memory/events/'+event['id']+'.json' and j.dump(event) == body
+                    and len((body+'\n').encode()) == int(git(root, 'cat-file', '-s', obj)), '远端记录不规范')
+            additions[name] = event
+    diff = git(root, 'diff', '--no-renames', '--name-status', base, tip)
+    j.check(set(diff.splitlines()) == {'A\t'+name for name in additions}, '远端包含代码、删除或未审查路径')
+    j.replay([*j.records(root), *additions.values()])
+
+
 def sync(root):
     lock = root/j.LOCAL/'sync.lock'
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -48,7 +70,8 @@ def sync(root):
         branch = git(root, 'symbolic-ref', '--short', 'HEAD')
         j.check(git(root, 'rev-parse', '--abbrev-ref', '@{u}') == 'origin/'+branch, '未绑定同名远端分支')
         git(root, 'fetch', 'origin')
-        base = git(root, 'merge-base', 'HEAD', '@{u}')
+        tip = git(root, 'rev-parse', '@{u}')
+        base = git(root, 'merge-base', 'HEAD', tip)
         # Inspect every outgoing commit, even files added then removed.
         for rev in git(root, 'rev-list', base+'..HEAD').splitlines():
             paths = git(root, 'diff-tree', '--no-commit-id', '-r', '--name-status', rev).splitlines()
@@ -58,10 +81,9 @@ def sync(root):
                 receipt = root/j.LOCAL/'receipts'/name.split('/')[-1]
                 j.check(status == 'A' and name.startswith('memory/events/') and receipt.is_file()
                         and j.digest(git(root,'show',rev+':'+name).encode()) == j.read(receipt), '本地有未审核提交')
-        incoming = git(root, 'diff', '--name-status', base, '@{u}', '--', 'memory/events')
-        j.check(all(line.startswith('A\t') for line in incoming.splitlines()), '远端改写了已有记录')
+        _incoming(root, base, tip)
         try:
-            git(root, 'rebase', '@{u}')
+            git(root, 'rebase', tip)
         except subprocess.CalledProcessError:
             if any((root/'.git'/d).exists() for d in ('rebase-merge','rebase-apply')):
                 git(root, 'rebase', '--abort')

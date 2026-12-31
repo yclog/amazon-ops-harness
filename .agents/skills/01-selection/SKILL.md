@@ -1,17 +1,12 @@
 ---
 name: 01-selection
-description: Amazon 欧洲站精铺选品初筛、双轨利润测算与 1688 报价评估。
+description: 选品和报价初筛。
 ---
 
-# 选品工作流（01-selection）
+# 选品和报价初筛
 
-## 开工必做
-1. 运行 `python tools/context_pack.py --namespace selection` 拉取最新有效策略与未决问题。
-2. 若撞上禁用类目（G06）、ABA/CPC 口径（G07）、报价计量单位（G10），按 `98-business-grill` 逐轮问清。
+先读 KERNEL.md、ROUTER.md 与 AGENTS.md。唯一入口为 `python ops.py`。先查 `python ops.py context selection --site <站点>`，商品与阶段仅填已知范围。只交只读草案，人工决定后台操作。
 
-## 核心步骤
-1. **精确 ASIN 对齐**：分开子体、商品行父体与去重父体，绝不混批累加不同分析批次。
-2. **双轨利润与门槛**：
-   - 估算模型与实际 1688 报价分开记录，严格 `< 60` 元符合默认采购门槛（`= 60` 需人工例外，未知标“待询价”）；列出试单货款测算。
-   - **原始表只读**，缺成本保留缺口，绝不补 0 瞎算。
-3. **建档联动**：拍板入选研究/试单后，通过 `kernel/memory_store.py record-fact --tier product_fact --namespace product --entity-type identity` 创建永久 `product_id`（即使尚无 ASIN）。
+按站点、批次与子体核 ASIN。估算和实际报价分列，按可售包装核人民币成本。严格低于 60 元才过初筛，缺报价、零价或错误值待询价。父体不得与子体相加。G06–G10 未定先保留缺口。
+
+`python ops.py selection inbox/报价.csv --site UK --output outputs/选品草案.xlsx`

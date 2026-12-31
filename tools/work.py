@@ -5,7 +5,7 @@ from fractions import Fraction
 import re
 import uuid
 from kernel.journal import check
-from tools.tables import CODE_TOKENS, MISSING, normalize_currency, number, safe_number
+from tools.tables import CODE_TOKENS, MISSING, SITE_NAMES, classify_cell, normalize_currency, number, safe_number
 
 EVERGREEN_RE = re.compile(r'\b(?:everyday|all[- ]?year|year[- ]?round|all[- ]?season|daily\s+use)\b', re.I)
 GIFT_FOR_RE = re.compile(r'(?:,|\s[-–—])?\s*\b(?:ideal|perfect|great|best|nice)?\s*(?:gift|present)s?\s+for\b.*$', re.I)
@@ -22,7 +22,7 @@ FESTIVAL_RE = re.compile(
     r"(?:\b(?:christmas|xmas|advent|nativity|santa|reindeer|halloween|jack-o-lantern|easter|"
     r"valentine'?s?|thanksgiving|hanukkah|new\s+year'?s?\s+eve|st\.?\s*patrick'?s?)\b|"
     r"圣诞|万圣节?|复活节|情人节|感恩节|跨年|春节|年货)", re.I)
-SPECIAL_LABEL_RE = re.compile(r'(?<![A-Za-z0-9])B4(?![A-Za-z0-9])|新品|节日|已下架|清仓', re.I)
+SPECIAL_LABEL_RE = re.compile(r'(?:铺货-)?(?:B4|新品期?|节日(?:产品)?|已下架|清仓)', re.I)
 
 
 def is_seasonal_title(title):
@@ -45,11 +45,16 @@ def groups(table, field='asin', unique=False):
     result = defaultdict(list)
     for r in table.rows:
         table.current = r
-        check(r.get(field) not in MISSING, '缺主键')
+        check(classify_cell(r.get(field)) != 'missing', '缺主键')
+        if classify_cell(r[field]) != 'ok':
+            r['_invalid_key'] = True
+            table.warn(r)
         key = (r.get('store'), r.get('site'), str(r[field]).strip().upper())
-        if unique and key in result:
+        if unique and key in result and not r.get('_invalid_key'):
             table.warn(*result[key])
             raise ValueError('重复主键')
+        if r.get('_invalid_key'):
+            key = (*key, len(result))
         result[key].append(r)
     return sorted(result.items())
 
@@ -63,23 +68,25 @@ def selection(t):
     for key, (r,) in groups(t, unique=True):
         check(not r.get('_site_mismatch'), '站点不符')
         price, err = t.safe_money(r, 'price')
-        check(t.currencies <= {'CNY'} and price != 0, '报价须为正数人民币')
-        if err or price is None or price >= 60:
+        check(t.currencies <= {'CNY'}, '报价须为人民币')
+        err = 'invalid_key' if r.get('_invalid_key') else err or ('missing_or_zero_quote' if not price else None)
+        if err or price >= 60:
             t.warn(r)
-        entry = dict(**item(key), price=price, eligible=None if price is None else price < 60)
-        if err:
-            entry['gate_reasons'] = [err]
+        entry = dict(**item(key), price=price, eligible=None if err else price < 60,
+                     gate_reasons=[err] if err else ['price_limit'] if price >= 60 else [])
         items.append(entry)
     return dict(items=items)
 
 
-def restock(t, weeks=8):
+def restock(t, weeks=8, seasonal_keys=()):
     items = []
     for key, rows in groups(t):
         reasons = []
         fields = ('available', 'transfer', 'fba', 'fbm', 'reserved', 'inbound')
         values = defaultdict(list)
-        seasonal = False
+        seasonal = key in seasonal_keys
+        if rows[0].get('_invalid_key'):
+            reasons.append('invalid_key')
         for r in rows:
             t.current = r
             if r.get('_site_mismatch'):
@@ -114,11 +121,11 @@ def restock(t, weeks=8):
             parts = [values[f][0] for f in fields[1:] if f in values]
             if 'transfer' in values and values['transfer'][0] > stock:
                 reasons.append('pending_transfer_exceeds_available(G24)')
-            if any(f in values for f in fields[2:]) and sum(parts) != stock:
+            if sum(parts) > stock or (all(f in values for f in fields[1:]) and sum(parts) != stock):
                 reasons.append('inventory_formula_mismatch(G24)')
             if not reasons:
                 gap = max(0, weeks*sales - stock)
-                if gap and 'prev' in values and sales >= 2*sum(values['prev']):
+                if sales and 'prev' in values and sales >= 2*sum(values['prev']):
                     reasons.append('sales_spike')
         if seasonal:
             reasons.append('seasonal(G25)')
@@ -126,6 +133,7 @@ def restock(t, weeks=8):
             t.warn(*rows)
         items.append(dict(**item(key), raw_gap=gap, needs_human_gate=bool(reasons),
                           eligible_qty=0 if reasons else gap, review_required_qty=gap if reasons else 0,
+                          inventory_check='complete' if all(f in values for f in fields[1:]) else 'partial',
                           gate_reasons=sorted(set(reasons))))
     return dict(items=items, coverage_weeks=weeks, total_eligible_qty=sum(i['eligible_qty'] for i in items),
                 total_review_required_qty=sum(i['review_required_qty'] for i in items if i['review_required_qty'] is not None),
@@ -133,10 +141,15 @@ def restock(t, weeks=8):
 
 
 def weekly(t, policy, month=None):
+    if month:
+        t.companion = month
     other = dict(groups(month, unique=True)) if month else {}
     rows = groups(t, unique=True)
     week_keys = {k for k, _ in rows}
-    ignored_month_only_count = len(set(other) - week_keys)
+    ignored = [dict(**item(k), reason='month_only') for k in sorted(set(other) - week_keys)]
+    if month:
+        for k in sorted(set(other) - week_keys):
+            month.warn(*other[k])
     items = []
     for key, (r,) in rows:
         t.current = r
@@ -155,16 +168,20 @@ def weekly(t, policy, month=None):
         reasons = []
         if r.get('_site_mismatch'):
             reasons.append('site_mismatch')
-        has_uncached = '#UNCACHED' in r.values() or (ref is not None and '#UNCACHED' in ref.values())
-        if has_uncached or sales_err or m_err or m30_err:
-            reasons.append('invalid_or_uncached_metric')
+        if r.get('_invalid_key'):
+            reasons.append('invalid_key')
         if not reasons:
-            if label in MISSING:
-                reasons.append('blank_orig_label(G16)')
-            elif SPECIAL_LABEL_RE.search(str(label)):
+            if classify_cell(label) != 'ok':
+                reasons.append('blank_orig_label(G16)' if label in MISSING else 'invalid_orig_label')
+            elif SPECIAL_LABEL_RE.fullmatch(str(label)):
                 result = label
             elif m is None or sales is None:
                 reasons.append('invalid_or_uncached_metric')
+            elif sales == 0 and m == 0:
+                if policy != 'traffic' and m30:
+                    result = '铺货-B3' if m30 < 0 else '铺货-B2'
+                else:
+                    reasons.append('zero_sales_zero_margin(G18)')
             elif policy == 'traffic':
                 # Independent opt-in policy, no volume bonus or 30-day fallback.
                 if sales == 0 and m > 0:
@@ -181,7 +198,9 @@ def weekly(t, policy, month=None):
             elif m == 0 and sales > 0:
                 reasons.append('zero_7d_margin(G18)')
             elif m < 0 or sales == 0:
-                if m30:
+                if m30_err or ref and ref.get('_invalid_key'):
+                    reasons.append('invalid_or_uncached_metric')
+                elif m30:
                     result = '铺货-B3' if m30 < 0 else '铺货-B2'
                 else:
                     reasons.append('missing_or_zero_30d_margin(G18)')
@@ -191,9 +210,10 @@ def weekly(t, policy, month=None):
                 month.warn(ref)
         items.append(dict(**item(key), orig_label=label, new_label=result, margin_7d_ratio=m,
                           margin_30d_ratio=m30, needs_review=result is None,
+                          decision_reason='zero_sales_zero_margin(G18)' if sales == m == 0 else None,
                           gate_reasons=sorted(set(reasons))))
     return dict(items=items, review_count=sum(i['needs_review'] for i in items),
-                ignored_month_only_count=ignored_month_only_count)
+                ignored_month_only_count=len(ignored), ignored_items=ignored)
 
 
 def currency(t, site):
@@ -204,51 +224,57 @@ def currency(t, site):
 
 def compare(t, site):
     items = []
-    for (_, _, ref), (r,) in groups(t, 'ref', unique=True):
+    for key, (r,) in groups(t, 'ref', unique=True):
         check(not r.get('_site_mismatch'), '站点不符')
-        due, paid = t.money(r, 'due'), t.money(r, 'paid')
-        delta = paid - due if None not in (due, paid) else None
+        due, paid = (t.safe_money(r, x)[0] for x in ('due','paid'))
+        delta = paid - due if None not in (due, paid) and not r.get('_invalid_key') else None
         if delta != 0:
             t.warn(r)
-        items.append(dict(ref=ref, delta=delta, needs_review=delta != 0))
+        items.append(dict(store=key[0], site=key[1] or site, ref=r['ref'], due=due, paid=paid, delta=delta,
+                          needs_review=delta != 0, gate_reasons=[] if delta == 0 else
+                          ['invalid_key' if r.get('_invalid_key') else 'invalid_amount' if delta is None else 'difference']))
     return dict(items=items, currency=currency(t, site))
 
 
-def ads(t, site, facts, margin=None, prefix='SP', existing=(), stage=None):
+def ads(t, site, facts, margin=None, prefix='SP', existing=(), stage=None, start=21):
     check(not any(r.get('_site_mismatch') for r in t.rows), '站点不符')
     bad, veto = set(), set()
+    check(len({(r.get('site'), r.get('store'), r.get('asin')) for r in t.rows}) == 1, '请按店铺、站点和单品分组')
     for e in facts:
         if e['kind'] == 'product_fact' and isinstance(e['value'], dict):
             bad.update(e['value'].get('incompatible_keywords', []))
         if e['kind'] == 'reject':
             veto.add(e['value'].casefold())
-    is_uk_mature = (site == 'UK') and (stage in (None, 'mature'))
+    is_uk_mature = site == 'UK' and (stage == 'mature' or stage is None and margin is not None)
     line = None
     if is_uk_mature and margin is not None:
         line = 20 if margin < 10 else 25 if margin <= 15 else 30
     by_term = defaultdict(list)
-    check(len({(r.get('site'), r.get('store'), r.get('asin')) for r in t.rows}) == 1, '请按店铺、站点和单品分表')
+    invalid = []
     for r in t.rows:
         t.current = r
         term = r.get('term', r.get('keyword'))
-        check(term not in MISSING, '缺客户搜索词')
+        if classify_cell(term) != 'ok' or ('asin' in r and classify_cell(r['asin']) != 'ok'):
+            invalid.append(dict(term=term, alerts=['invalid_term' if classify_cell(term) != 'ok' else 'invalid_key']))
+            t.warn(r)
+            continue
         by_term[' '.join(str(term).casefold().split())].append(r)
     code = currency(t, site)
-    eligible, pending, excluded = [], [], []
+    eligible, pending, excluded = [], invalid, []
     for term, rows in sorted(by_term.items()):
         totals = defaultdict(list)
         for r in rows:
             t.current = r
             for k in ('clicks', 'orders', 'spend', 'sales'):
                 field = 'ad_'+k if 'ad_'+k in r else k
-                n = t.money(r, field) if k in ('spend', 'sales') else number(r.get(field))
+                n = t.safe_money(r, field)[0] if k in ('spend', 'sales') else safe_number(r.get(field))[0]
                 totals[k].append(n)
                 if n is None:
                     t.warn(r)
             code = currency(t, site)
         stat = {k: None if None in vals else sum(vals) for k, vals in totals.items()}
         stat['term'] = term
-        if term in veto or term in existing or any(x.casefold() in term for x in bad):
+        if term in veto or term in existing or any(re.search(r'(?<!\w)'+re.escape(x.casefold())+r'(?!\w)', term) for x in bad):
             excluded.append(stat)
             continue
         alerts = [k+'_partially_unknown' for k, v in stat.items() if v is None]
@@ -258,23 +284,25 @@ def ads(t, site, facts, margin=None, prefix='SP', existing=(), stage=None):
             stat['acos_pct'] = 100*stat['spend']/stat['sales']
             if line is not None and stat['acos_pct'] > line:
                 alerts.append('above_acos_limit')
-            elif line is None and stat['acos_pct'] > Decimal('20'):
+            if (line is None or stage is None) and stat['acos_pct'] > Decimal('20'):
                 alerts.append('unconfirmed_acos_limit(G21)')
         elif stat['spend']:
             alerts.append('spend_without_sales')
-        if stat['orders'] == 0 and stat['clicks'] is not None and stat['clicks'] >= 8:
-            alerts.append('zero_orders')
+        if stat['orders'] == 0 or stat['clicks'] == 0:
+            alerts.append('zero_orders' if stat['orders'] == 0 else 'zero_clicks')
         if alerts:
             t.warn(*rows)
             pending.append(dict(**stat, alerts=alerts))
         else:
             eligible.append(stat)
     campaigns = []
+    assumed = is_uk_mature and stage is None
+    stage_status = 'unconfirmed_assumed_mature' if assumed else stage or 'unconfirmed'
     for i in range(0, len(eligible), 10):
         for match, kw_bid in [('BROAD', 0.35), ('EXACT', 0.45)]:
             campaigns.append(dict(
                 action_id=uuid.uuid4().hex,
-                campaign_name=f'{prefix}-{match}-{21+i//10}',
+                campaign_name=f'{prefix}-{match}-{start+len(campaigns)}', stage_status=stage_status,
                 ad_type='SP_MANUAL',
                 match_type=match,
                 currency=code,
@@ -286,12 +314,14 @@ def ads(t, site, facts, margin=None, prefix='SP', existing=(), stage=None):
                 placement_modifier_pct=0 if is_uk_mature else None,
                 keywords=[x['term'] for x in eligible[i:i+10]],
             ))
-    return dict(currency=code, eligible_terms=eligible, pending_review_terms=pending, excluded_terms=excluded,
+    return dict(stage_status=stage_status, mature_assumption=assumed, currency=code, eligible_terms=eligible, pending_review_terms=pending, excluded_terms=excluded,
                 campaigns=campaigns, acos_safety_line_pct=line, has_orders_col=bool({'orders','ad_orders'} & set(t.headers)))
 
 
 def allocate(rows, total_amount, *, key_field='sku', weight_field='weight', currency_code=None, table=None):
     check(bool(rows), '空表')
+    sites = {SITE_NAMES.get(str(r['site']).strip().upper()) for r in rows if 'site' in r}
+    check((not sites or all('site' in r for r in rows)) and None not in sites and len(sites) <= 1 and not any(r.get('_site_mismatch') for r in rows), '分摊站点冲突')
     currencies = set(table.currencies) if table is not None else set()
     if currency_code not in (None, ''):
         code = normalize_currency(currency_code)
@@ -311,7 +341,7 @@ def allocate(rows, total_amount, *, key_field='sku', weight_field='weight', curr
             currencies.add(rc)
             check(len(currencies) <= 1, '混合币种')
         raw_k = r.get(key_field)
-        check(raw_k not in MISSING, '缺主键')
+        check(classify_cell(raw_k) == 'ok', '主键缺失或错误')
         k = str(raw_k).strip()
         check(k not in seen, '重复主键')
         seen.add(k)
@@ -324,10 +354,7 @@ def allocate(rows, total_amount, *, key_field='sku', weight_field='weight', curr
                     check(len(currencies) <= 1, '混合币种')
                     raw_w = (sw.removeprefix(tok) if sw.startswith(tok) else sw.removesuffix(tok)).strip()
                     break
-        if r.get('_site_mismatch'):
-            reason = 'site_mismatch'
-            w = None
-        elif raw_w == '#UNCACHED':
+        if raw_w == '#UNCACHED':
             reason = 'uncached_excel_formula'
             w = None
         else:
@@ -351,35 +378,35 @@ def allocate(rows, total_amount, *, key_field='sku', weight_field='weight', curr
         else:
             eligible_rows.append((k, w, r))
     check(len(currencies) <= 1, '混合币种')
-    if total > 0:
-        check(bool(eligible_rows), '无有效正数分摊基数')
+    check(eligible_rows, '无有效正数分摊基数')
     allocated_items = []
-    if eligible_rows:
-        total_cents = int((total * 100).to_integral_exact())
-        total_w = sum(w for _, w, _ in eligible_rows)
-        shares = []
-        for k, w, _ in eligible_rows:
-            exact = Fraction(total_cents) * Fraction(w) / Fraction(total_w)
-            q = int(exact)
-            shares.append((k, w, q, exact - q))
-        leftover = total_cents - sum(q for _, _, q, _ in shares)
-        order = sorted(range(len(shares)), key=lambda idx: (-shares[idx][3], -shares[idx][1], shares[idx][0]))
-        cents_by_k = {shares[idx][0]: shares[idx][2] + (1 if rank < leftover else 0) for rank, idx in enumerate(order)}
-        for k, w, _ in sorted(eligible_rows, key=lambda x: x[0]):
-            amt = (Decimal(cents_by_k[k]) / Decimal(100)).quantize(Decimal('0.01'))
-            rec = dict(
-                sku=k, weight=w, allocated_amount=amt,
-                needs_review=False, needs_human_gate=False, gate_reasons=[],
-            )
-            if key_field != 'sku':
-                rec[key_field] = k
-            allocated_items.append(rec)
+    total_cents = int((total * 100).to_integral_exact())
+    total_w = sum(Fraction(w) for _, w, _ in eligible_rows)
+    shares = []
+    for k, w, _ in eligible_rows:
+        exact = Fraction(total_cents) * Fraction(w) / total_w
+        q = int(exact)
+        shares.append((k, w, q, exact - q))
+    leftover = total_cents - sum(q for _, _, q, _ in shares)
+    order = sorted(range(len(shares)), key=lambda idx: (-shares[idx][3], -shares[idx][1], shares[idx][0]))
+    cents_by_k = {shares[idx][0]: shares[idx][2] + (1 if rank < leftover else 0) for rank, idx in enumerate(order)}
+    for k, w, _ in sorted(eligible_rows, key=lambda x: x[0]):
+        amt = (Decimal(cents_by_k[k]) / Decimal(100)).quantize(Decimal('0.01'))
+        rec = dict(
+            sku=k, weight=w, allocated_amount=amt,
+            needs_review=False, needs_human_gate=False, gate_reasons=[],
+        )
+        if key_field != 'sku':
+            rec[key_field] = k
+        allocated_items.append(rec)
     review_items.sort(key=lambda x: x['sku'])
     all_items = sorted([*allocated_items, *review_items], key=lambda x: x['sku'])
     total_allocated = sum((i['allocated_amount'] for i in all_items), Decimal('0.00')).quantize(Decimal('0.01'))
     check(total_allocated == total, '分摊金额未守恒')
+    for rec in all_items:
+        rec['provisional'] = bool(review_items)
     return dict(
-        currency=next(iter(currencies), None),
+        provisional=bool(review_items), currency=next(iter(currencies), None),
         total_amount=total,
         total_allocated=total_allocated,
         allocated_total=total_allocated,

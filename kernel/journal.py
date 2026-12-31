@@ -1,4 +1,5 @@
 """Small append-only journal. Shared entries are closed records, never tool payloads."""
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -22,8 +23,6 @@ PF_KEYS = {'title', 'confirmed_specs', 'locked_cells', 'incompatible_keywords', 
 SNAP_KEYS = {'observed_date', 'days_of_cover', 'gross_margin_30d_ratio',
              'weekly_sales_units', 'available_stock_units', 'weekly_label'}
 LOCK_RE = re.compile(r'(?:[^!]+!)?\$?[a-zA-Z]{1,3}\$?\d+')
-NEG_APPROVAL_RE = re.compile(r'["\'“”‘’「」?？]|不要|不同意|没同意|并非|不是|只是|引用|别|勿|暂不|先不')
-TEMP_APPROVAL_RE = re.compile(r'仅本次|只这?一次|临时|今天急|先试')
 TZ = timezone(timedelta(hours=8))
 LOCAL = Path('memory/runtime')
 EVENTS = Path('memory/events')
@@ -90,8 +89,10 @@ def cutoff(value):
     return stamp.astimezone(TZ)
 
 
-def short(s):
-    return (isinstance(s, str) and 0 < len(s.strip()) <= 120 and s.isprintable()
+def short(s, *, structured=False):
+    return (isinstance(s, str) and 0 < len(s.strip()) <= 80 and s.isprintable()
+            and not re.search(r'(?i)www\.|(?:电话|手机|微信|邮箱|姓名|地址|收件人|联系人|订单号|身份证|客户名|密码|token|secret|password|wechat|phone|email)|(?:\d[ .+-]?){9}', s)
+            and (structured or not re.search(r'(?i)B0[A-Z0-9]{8}', s))
             and not re.search(r'@|\d{9}|\d{3}-\d{7}-\d{7}|https?://|[\\/]', s))
 
 
@@ -103,6 +104,13 @@ def _finite(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def valid_lock(x):
+    if not isinstance(x, str) or not LOCK_RE.fullmatch(x) or not short(x):
+        return False
+    col, row = re.fullmatch(r'([A-Z]+)(\d+)', x.split('!')[-1].upper().replace('$', '')).groups()
+    return (len(col), col) <= (3, 'XFD') and 1 <= int(row) <= 1048576
+
+
 def _validate_product_fact(v):
     if isinstance(v, str):
         check(short(v), '单品档案内容不合规')
@@ -110,7 +118,7 @@ def _validate_product_fact(v):
     check(type(v) is dict and bool(v) and set(v) <= PF_KEYS, '单品档案字段不合规')
     for fk, fv in v.items():
         if fk == 'locked_cells':
-            check(type(fv) is list and len(fv) <= 50 and all(isinstance(x, str) and LOCK_RE.fullmatch(x) for x in fv),
+            check(type(fv) is list and len(fv) <= 50 and all(valid_lock(x) for x in fv),
                   '锁格列表不合规')
         elif fk == 'incompatible_keywords':
             check(type(fv) is list and len(fv) <= 30 and all(short(x) for x in fv), '不兼容词不合规')
@@ -125,7 +133,7 @@ def _validate_product_fact(v):
         elif fk == 'lifecycle_stage':
             check(fv is None or fv in STAGES, '生命周期阶段不合规')
         else:
-            check(fv is None or short(fv), '单品档案文本不合规')
+            check(fv is None or short(fv, structured=fk in ('asin','product_id')), '单品档案文本不合规')
 
 
 def _validate_snapshot(v):
@@ -153,18 +161,27 @@ def validate(e):
     check(re.fullmatch('[a-z][a-z_]{1,31}', f), '业务名无效')
     check(e['site'] in (*SITES, 'EU', 'ALL'), '站点无效')
     check(k == 'signal' or p is None or e['site'] != 'ALL', '单品不能跨所有站点')
-    check(p is None or (short(p) and re.fullmatch(r'[\w.-]+', p)), '单品编号错误')
+    check(p is None or (short(p, structured=True) and re.fullmatch(r'[\w.-]+', p)), '单品编号错误')
     check(e['stage'] in STAGES, '阶段错误')
     check(e['replaces'] is None or identifier(e['replaces']), '替代编号错误')
     check(e['until'] is None or (k == 'temporary' and date.fromisoformat(e['until']) >= at.date()), '期限错误')
-    if k == 'signal':
+    check(len((dump(e)+'\n').encode()) < 4096, '记录过大')
+    if k in ('product_fact','snapshot'):
+        check(at <= cutoff(None), '档案或快照时间在未来')
+    if k == 'evidence':
+        from tools.evidence import validate_shared
+        check(re.fullmatch('[0-9a-f]{32}', e['id']) and p is None and e['stage'] is None and
+              e['replaces'] is None and f in (*FLOWS, 'allocation', 'compare'),
+              '结构证据范围错误')
+        validate_shared(v)
+    elif k == 'signal':
         check(v in SIGNALS and not any((p, e['replaces'], e['stage'])), '非法采集记录')
     elif k == 'policy':
         check((f == 'weekly_label' and v in ('traffic', 'classic')) or
               (f == 'restock' and type(v) is int and 1 <= v <= 52), '未知计算规则')
         check(not p and not e['stage'] and e['site'] in SITES, '计算规则必须限定站点')
     elif k == 'recipe':
-        check(f not in (*FLOWS, 'context', 'review', 'sync', 'promote', 'init', 'capture', 'decision'),
+        check(f not in (*FLOWS, 'context', 'review', 'sync', 'promote', 'init', 'capture', 'decision', 'release', 'validate', 'rollback', 'recover', 'reproduce', 'freight_allocation'),
               '不能覆盖现有入口')
         check(type(v) is list and len(v) == 3 and all(short(x) and re.fullmatch(r'[\w -]+', x) for x in v)
               and len({x.strip().casefold() for x in v}) == 3, '对账需提供三个不同列名')
@@ -174,13 +191,19 @@ def validate(e):
     elif k == 'product_fact':
         check(p is not None and e['site'] in (*SITES, 'EU') and f in ('product', *FLOWS), '单品档案须指定商品和站点')
         _validate_product_fact(v)
+        if isinstance(v, dict):
+            check(v.get('product_id') in (None, p) and v.get('primary_site') in (None, e['site']) and
+                  (not e['stage'] or v.get('lifecycle_stage') in (None, e['stage'])), '单品范围冲突')
+            if re.fullmatch(r'B0[A-Z0-9]{8}', p):
+                check(v.get('asin') in (None, p), '商品编号冲突')
     elif k == 'snapshot':
         check(p is not None and e['site'] in SITES and f in ('product', *FLOWS), '快照须指定商品和站点')
         _validate_snapshot(v)
+        check(date.fromisoformat(v['observed_date']) <= min(at.date(), cutoff(None).date()), '快照日期在未来')
     elif k in ('fact', 'positive', 'negative', 'reject', 'lesson', 'temporary', 'lock'):
         check(short(v) and (k == 'lesson' or p), '单品经验需指定商品且仅限脱敏摘要')
         check(k != 'temporary' or e['until'], '临时例外必须有期限')
-        check(k != 'lock' or LOCK_RE.fullmatch(v), '锁格坐标错误')
+        check(k != 'lock' or valid_lock(v), '锁格坐标错误')
     else:
         raise ValueError('未知记录类型')
     return e
@@ -238,9 +261,9 @@ def records(root):
         yield e
 
 
-def context(root, flow, site=None, product=None, stage=None, as_of=None):
+def active_events(root, as_of=None):
     end = cutoff(as_of)
-    events = replay(e for e in records(root) if cutoff(e['at']) <= end and e['kind'] != 'signal')
+    events = replay(e for e in records(root) if cutoff(e['at']) <= end and e['kind'] not in ('signal','evidence'))
     for item in read(root/EVENTS/SEED):
         p = item['payload']
         if cutoff(item['timestamp']) > end:
@@ -249,12 +272,19 @@ def context(root, flow, site=None, product=None, stage=None, as_of=None):
         events.append(dict(kind=p.get('tier', 'snapshot'), value=p['payload'], flow=p['namespace'],
                            product=p.get('entity_id', p.get('product_id')), site=scope['site'],
                            stage=scope.get('stage'), until=None, id=item['event_id'], at=item['timestamp']))
+    return [e for e in events if (not e['until'] or date.fromisoformat(e['until']) >= end.date())
+            and (e['kind'] != 'snapshot' or date.fromisoformat(e['value']['observed_date']) <= end.date())]
+
+
+def scoped_events(events, flow, site, stage):
     return [e for e in events if e['flow'] in (flow, 'product')
             and (e['site'] == 'ALL' or e['site'] == site or (e['site'] == 'EU' and site in SITES[1:]))
-            and (not e['product'] or e['product'] == product)
-            and (not e['stage'] or e['stage'] == stage)
-            and (not e['until'] or date.fromisoformat(e['until']) >= end.date())
-            and (e['kind'] != 'snapshot' or date.fromisoformat(e['value']['observed_date']) <= end.date())]
+            and (not e['stage'] or e['stage'] == stage)]
+
+
+def context(root, flow, site=None, product=None, stage=None, as_of=None):
+    return [e for e in scoped_events(active_events(root, as_of), flow, site, stage)
+            if not e['product'] or e['product'] == product]
 
 
 def entry(kind, flow, site, value, product=None, stage=None, until=None, replaces=None):
@@ -290,7 +320,8 @@ def required_phrase(e):
 
 
 def scope_tag(e):
-    return ':'.join(str(e[k]) for k in ('site', 'flow', 'product', 'stage', 'until') if e[k])
+    scope = '|'.join(f"{k}={e[k] or ''}" for k in ('site', 'flow', 'product', 'stage'))
+    return scope + ('|until='+e['until'] if e['until'] else '')
 
 
 def approval_card(root, key):
@@ -301,9 +332,13 @@ def approval_card(root, key):
 
 
 def propose(root, kind, flow, site, value, **kwargs):
-    check(kind != 'signal', '观察不能直接生效')
+    check(kind not in ('signal','evidence'), '观察不能直接生效')
     e = entry(kind, flow, site, value, **kwargs)
-    replay([*records(root), e])
+    history = list(records(root))
+    active = replay(history)
+    replay([*history, e])
+    default = {'restock': 8, 'weekly_label': 'classic'}.get(flow) if kind == 'policy' else None
+    before = next((x['value'] for x in active if x['id'] == e['replaces']), default)
     save(candidate(root, e['id']), e)
     h = digest(dump(e).encode())
     code, scope, phrase, issued = h[:8], scope_tag(e), required_phrase(e), e['at']
@@ -311,85 +346,80 @@ def propose(root, kind, flow, site, value, **kwargs):
     save(root/LOCAL/'approvals'/(e['id']+'.json'), dict(
         id=e['id'], digest=h, code=code, scope=scope, kind=e['kind'],
         required_phrase=phrase, issued_at=issued, expires_at=expires,
-        used_at=None, reply_template=f'{phrase} #{code} [{scope}]'), replace=True)
+        before=before, after=value, preserved='其他范围、人工锁格和只读草案边界不变',
+        state='issued', used_at=None, reply_template=f'{phrase} #{code} [{scope}]'), replace=True)
     return e['id']
 
 
-def _verify_approval(e, meta, approval):
-    if approval is None:
-        raise PermissionError('未明确同意，不变更')
-    if meta.get('id') != e['id'] or meta.get('used_at') is not None:
-        raise PermissionError('审批卡已使用或编号不符')
-    if meta.get('digest') != digest(dump(e).encode()) or meta.get('scope') != scope_tag(e) \
-            or meta.get('required_phrase') != required_phrase(e):
-        raise PermissionError('候选内容已变化，拒绝生效')
-    if cutoff(None) > cutoff(meta['expires_at']):
-        raise PermissionError('审批卡已过期')
-    code, scope, phrase = meta['code'], meta['scope'], meta['required_phrase']
+def _verify_approval(e, meta, approval, *, at=None):
+    h, scope, phrase = digest(dump(e).encode()), scope_tag(e), required_phrase(e)
+    code = h[:8]
+    issued = cutoff(e['at'])
+    expires = issued + timedelta(hours=24)
+    expected = f'{phrase} #{code} [{scope}]'
+    fields = dict(id=e['id'], digest=h, code=code, scope=scope, required_phrase=phrase, kind=e['kind'],
+                  issued_at=e['at'], expires_at=expires.isoformat(timespec='microseconds'),
+                  used_at=None, reply_template=expected, after=e['value'])
+    if any(k not in meta or meta[k] != v for k, v in fields.items()) or not issued <= cutoff(at) < expires:
+        raise PermissionError('审批卡不匹配、已使用或超出有效期')
     if isinstance(approval, dict):
-        if not set(approval) <= {'id', 'code', 'scope', 'phrase'}:
-            raise PermissionError('审批字段无效')
-        has_id = 'id' in approval
-        has_code = 'code' in approval
-        if not (has_id or has_code):
-            raise PermissionError('缺审批编号或验证码')
-        if (has_id and approval['id'] != e['id']) or (has_code and str(approval['code']).casefold() != code.casefold()):
-            raise PermissionError('审批编号或验证码不符')
-        if approval.get('scope') != scope:
-            raise PermissionError('审批范围不符')
-        text = approval.get('phrase')
-        if not isinstance(text, str) or NEG_APPROVAL_RE.search(text):
-            raise PermissionError('包含否定、引用或保留语气，不变更')
-        if e['kind'] != 'temporary' and TEMP_APPROVAL_RE.search(text):
-            raise PermissionError('仅本次语气不能用于共享变更')
-        if text.strip() != phrase:
-            raise PermissionError('确认语不匹配，不变更')
-        return
-    if not isinstance(approval, str):
-        raise PermissionError('审批格式无效')
-    text = approval.strip()
-    if not text or NEG_APPROVAL_RE.search(text):
-        raise PermissionError('未明确同意或包含否定引用语气，不变更')
-    if e['kind'] != 'temporary' and TEMP_APPROVAL_RE.search(text):
-        raise PermissionError('仅本次语气不能用于共享变更')
-    code_pat = re.compile(rf'(?i)#{re.escape(code)}(?![0-9a-f])')
-    id_pat = re.compile(rf'(?i)(?<![0-9a-f]){re.escape(e["id"])}(?![0-9a-f])')
-    scope_token = f'[{scope}]'
-    if not (code_pat.search(text) or id_pat.search(text)) or scope_token not in text:
-        raise PermissionError('缺少匹配的验证码或范围标记，不变更')
-    rest = code_pat.sub('', text)
-    rest = id_pat.sub('', rest)
-    rest = rest.replace(scope_token, '')
-    if ' '.join(rest.split()) != phrase:
-        raise PermissionError('确认语不匹配，不变更')
+        required = dict(code=code, scope=scope, phrase=phrase)
+        if approval not in (required, dict(required, id=e['id'])):
+            raise PermissionError('审批字段不匹配')
+    elif not isinstance(approval, str) or approval.strip() != expected:
+        raise PermissionError('须提供精确确认语、唯一验证码和具名范围')
 
 
-def promote(root, key, approval=None):
+@contextmanager
+def exclusive(path):
+    """The OS releases the lock on process death, even between journal writes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as f:
+        if os.name == 'nt':
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def _candidate_event(root, key):
     path = candidate(root, key)
     check(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1 and path.stat().st_size < 4096,
           '候选必须是小型独立数据文件')
-    check({p.name for p in path.parent.iterdir()} == {'card.json'}, '候选只允许一份数据，禁止脚本')
+    check({p.name for p in path.parent.iterdir()} == {'card.json'}, '候选仅允许一份数据')
     e = validate(read(path))
-    check(e['id'] == key and e['kind'] != 'signal', '候选内容错误')
-    meta_path = root/LOCAL/'approvals'/(key+'.json')
-    if meta_path.is_file() and read(meta_path).get('used_at') is not None:
-        raise PermissionError('审批卡已使用，禁止重放')
-    replay([*records(root), e])
-    if not meta_path.is_file():
-        raise PermissionError('缺少本机审批卡，不变更')
-    _verify_approval(e, read(meta_path), approval)
-    e['at'] = now()
-    lock = root/LOCAL/'approval.lock'
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.touch(exist_ok=False)
-    try:
-        meta = read(meta_path)
-        if meta.get('used_at') is not None:
-            raise PermissionError('审批卡已使用，禁止重放')
-        replay([*records(root), e])
-        publish(root, e)
-        meta['used_at'] = e['at']
-        save(meta_path, meta, replace=True)
-    finally:
-        lock.unlink()
+    check(e['id'] == key and e['kind'] not in ('signal','evidence'), '候选内容错误')
+    return e
+
+
+def _complete(root, path, meta, e):
+    event = dict(e, at=meta['approved_at'])
+    replay([*records(root), event])
+    publish(root, event)
+    save(path, dict(meta, state='published'), replace=True)
+    save(path, dict(meta, state='completed', used_at=event['at']), replace=True)
+
+
+def promote(root, key, approval=None):
+    with exclusive(root/LOCAL/'approval.lock'):
+        e = _candidate_event(root, key)
+        path = root/LOCAL/'approvals'/(key+'.json')
+        if not path.is_file() or path.is_symlink():
+            raise PermissionError('缺少本机审批卡')
+        meta = read(path)
+        state = meta.get('state')
+        if state not in ('issued', 'prepared', 'published'):
+            raise PermissionError('审批卡不可重放')
+        stamp = now() if state == 'issued' else meta['approved_at']
+        _verify_approval(e, meta, approval, at=stamp)
+        if state == 'issued':
+            check(not (root/EVENTS/path.name).exists(), '同编号事件已存在')
+        replay([*records(root), dict(e, at=stamp)])
+        if state == 'issued':
+            meta.update(state='prepared', approved_at=stamp)
+            save(path, meta, replace=True)
+        _complete(root, path, meta, e)
     return key

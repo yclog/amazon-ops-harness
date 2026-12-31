@@ -1,17 +1,12 @@
 ---
 name: 05-restock
-description: 亚马逊备货缺口测算、重复表头与未缓存公式拦截、防待调仓二次扣减、季节品隔离。
+description: 备货与库存异常。
 ---
 
-# 备货与库存预警工作流（05-restock）
+# 备货与库存异常
 
-## 开工必做
-1. 运行 `python tools/context_pack.py --namespace restock` 拉取最新备货策略与未决问题（G24/G25）。
+先读 KERNEL.md、ROUTER.md 与 AGENTS.md。唯一入口为 `python ops.py`。先查 `python ops.py context restock --site <站点>`，商品与阶段仅填已知范围。只交只读草案，人工决定后台操作。
 
-## 核心步骤
-1. **确定性算账**：运行 `python tools/restock_calc.py --input <领星表>`：
-   - 发现重复匹配表头（如两列 `可用库存`）立即停机报歧义（退出码 `2`）。
-   - 缺失可用库存或 Excel 含未缓存公式时保持 `null` 并强制隔离，绝不静默补 `0`。
-   - 严格按 `(store, site, asin)` 聚合（保证行顺序不变），消除待调仓重复扣减。
-   - **分开输出**：`eligible_qty`（允许进入常规采购汇总）、`review_required_qty`（季节品、销量暴涨、库存冲突/缺失等需人工核定项）、`raw_gap`（理论缺口）。
-2. **状态联动**：核实后的 `days_of_cover` 与 `available_stock_units` 可通过 `memory_store.py record-snapshot` 回写单品快照供广告模块预警。
+按店铺、站点、ASIN 合周销，同组库存须一致。可用已含待调仓。完整分项核等式，部分分项仅查是否超出可用。缺值、错误、冲突不补零。G24 核库存范围，G25 核季节与截止日。单品季节标记、标题季节性、暴涨均需复核，零缺口仍提示。区分理论缺口、常规量、待核量与未知项。
+
+`python ops.py restock inbox/库存.csv --site UK --output outputs/备货草案.xlsx`

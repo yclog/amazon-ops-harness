@@ -1,30 +1,12 @@
 ---
 name: grilling
-description: Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.
+description: 按决策影响分轮核实。
 ---
 
-Interview the user relentlessly until you reach a shared understanding. Map this as a **design tree**: every decision branches into the decisions that hang off it.
+# 按决策影响分轮核实
 
-Work the tree in **rounds**. The **frontier** is every decision whose prerequisites are already settled: the questions you can ask _now_ without guessing at answers you haven't heard yet. Ask the whole frontier in one round: number each question and give your recommended answer. Then wait for the user's answers before the next round.
+先读 KERNEL.md、ROUTER.md 与 AGENTS.md。唯一入口为 `python ops.py`。先查 `python ops.py context <业务名> --site <站点>`，商品与阶段仅填已知范围。只交只读草案，人工决定后台操作。
 
-Format a round like so:
+先查本地样表和有效经验。熟活默认零打扰。遇到新流程、改规矩、共创样板、冲突、大幅手改或 G01–G25 待核时，按目标与单位、缺失与异常、店铺与站点、失效条件与反例逐轮追问。最多提 3 个改变决策的问题，每题附「➡️ 推荐答案」和理由。随时可选「先按推荐出待核草案，未决项标待核」。
 
-```
-❓ **Q1** - **<question title>**: <question body, might be multiple paragraphs, including multiple choices>
-
-➡️ <your recommended answer>
-
----
-
-❓ **Q2** - **<question title>**: <question body, might be multiple paragraphs, including multiple choices>
-
-➡️ <your recommended answer>
-```
-
-Word each question so "yes" accepts your recommended answer.
-
-Each round the user answers reshapes the tree: settled decisions push the frontier outward and unblock questions that depended on them. Recompute the frontier and ask the next round. A question whose answer depends on another question still open in this round belongs to a _later_ round, not this one.
-
-Finding _facts_ is your job, never the user's. When a frontier question needs a fact from the environment (filesystem, tools, etc.), look it up yourself or dispatch a sub-agent; don't ask the user for anything you could look up yourself. The _decisions_ are the user's: put each to them and wait.
-
-The session is done when the frontier is empty: every branch of the design tree visited, every fact looked up, nothing left silently assumed. Do not act on it until the user confirms you have reached a shared understanding.
+先处理会改变计量或适用范围的问题。未获回复时保留待核，不把临时选择升级成共享规则。

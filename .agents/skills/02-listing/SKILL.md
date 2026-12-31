@@ -1,18 +1,12 @@
 ---
 name: 02-listing
-description: 亚马逊精铺 Listing 生产、人工字段锁保护、HTML 转换校验与文案审美迭代。
+description: 商品文案与锁格回填。
 ---
 
-# Listing 生产工作流（02-listing）
+# 商品文案与锁格回填
 
-## 开工必做
-1. 运行 `python tools/context_pack.py --namespace listing --product-id <product_id>` 拉取本品客观规格、人工锁定格（`locked_cells`）与适用文案策略。
-2. 改写任何 Excel 必须遵守 `.agents/skills/xlsx-safe/SKILL.md`。
+先读 KERNEL.md、ROUTER.md 与 AGENTS.md。唯一入口为 `python ops.py`。先查 `python ops.py context listing --site <站点>`，商品与阶段仅填已知范围。只交只读草案，人工决定后台操作。
 
-## 核心步骤
-1. **一物一事实**：从产品图、1688 规格与竞品建立本品事实；严禁把竞品未证实的认证/材质或旧品参数带入本品。
-2. **缺口集中 Grill**：若关键规格缺失，用 `98-business-grill` 一次性问清（附可发 1688 客服的短问句）。
-3. **成稿与硬保护回填**：
-   - 回填工作簿前先用 `tools/excel_guard.py snapshot` 备份，再用 `patch --lock ...` 锁定人工已改字段（规范化坐标防 `$U$3` / `U03` 绕过）。
-   - 长描交付前必跑 `tools/html_validator.py`（检查非空正文、HTML 字符与 Search Terms UTF-8 字节上限，失败退出码为 `1`）。
-4. **流程可演进**：若家人要求改变长描结构（例如取消三段式），走 `99-meta-evolve` 的 `workflow_override` 同步更新 Skill、校验器参数与业务考题，绝不让旧格式在单品档案里残留。
+只写已证实的规格、兼容性与限制。竞品仅作参考，错用场景缺退货证据按 G15 记录预期落差。先用 `python ops.py listing --site UK --description "<多行正文>" --search-terms "<词>"` 检查正文、How to Use、Important Notes、HTML 2000 字符和词的 UTF-8 249 字节上限。
+
+`python ops.py listing inbox/文案.xlsx --site UK --product-id <商品> --sheet 文案 --lock U3,V3 --updates inbox/改动.json --output outputs/文案草案.xlsx`。禁止越表或修改公式。核对复杂对象及重算缓存。

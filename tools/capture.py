@@ -3,7 +3,6 @@ import os
 import re
 from collections import defaultdict
 from pathlib import Path, PureWindowsPath
-from openpyxl import load_workbook
 from kernel import journal as j
 
 
@@ -96,6 +95,7 @@ def _norm_key_val(v):
 
 
 def cells(path):
+    from openpyxl import load_workbook
     w = load_workbook(path, data_only=False, read_only=False)
     result, keys = {}, set()
     try:
@@ -143,7 +143,7 @@ def cells(path):
                 cand = f'{parent}/{base}' if counts[base] > 1 and parent and parent != base else base
                 seen[cand] += 1
                 names.append(cand if seen[cand] == 1 else f'{cand}#{seen[cand]}')
-            id_cols = [names.index(h) for h in ('asin', 'sku', 'msku', 'product_id', '客户搜索词', '单号', 'term', 'ref') if h in names]
+            id_cols = [names.index(h) for h in ('action_id', 'asin', 'sku', 'msku', 'product_id', '客户搜索词', '单号', 'term', 'ref') if h in names]
             scope_cols = [names.index(h) for h in ('店铺', 'store', '站点', 'site', '国家', 'marketplace', 'country') if h in names]
             anchor_cols = [names.index(h) for h in (
                 '品名', '产品名称', '商品名称', '产品信息', '中文品名', '英文品名',
@@ -179,6 +179,8 @@ def cells(path):
                 explicit_id = chosen_id is not None
                 if explicit_id:
                     pk = (*scopes, chosen_id)
+                    if 'bucket' in names and 'term' in names:
+                        pk = (*pk, _norm_key_val(eff_row[names.index('term')]))
                 elif anchors:
                     pk = (*scopes, *anchors)
                 else:
@@ -245,6 +247,9 @@ def edits(root):
         if not record.exists():
             j.save(record, dict(at=j.now(), path=name, draft=key, changes=changes))
         j.signal(root, drafts[key]['flow'], tag, key=token)
+        if changes:
+            from tools import evidence
+            evidence.record(root, drafts[key]['flow'], evidence.from_edit(dict(changes=changes)), token)
     for key in unmatched:
         j.signal(root, drafts[key]['flow'], 'unmatched', key=key)
     return dict(counts, unmatched=len(unmatched))

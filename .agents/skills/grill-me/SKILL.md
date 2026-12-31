@@ -1,7 +1,12 @@
 ---
 name: grill-me
-description: A relentless interview to sharpen a plan, business rule, or design.
-disable-model-invocation: true
+description: 按需澄清业务目标。
 ---
 
-Call the Skill tool with "grilling" (and apply `.agents/skills/98-business-grill/SKILL.md` when resolving Amazon ops rules).
+# 按需澄清业务目标
+
+先读 KERNEL.md、ROUTER.md 与 AGENTS.md。唯一入口为 `python ops.py`。先查 `python ops.py context <业务名> --site <站点>`，商品与阶段仅填已知范围。只交只读草案，人工决定后台操作。
+
+先查本地样表和有效经验。熟活默认零打扰。遇到新流程、改规矩、共创样板、冲突、大幅手改或 G01–G25 待核时，按目标与单位、缺失与异常、店铺与站点、失效条件与反例逐轮追问。最多提 3 个改变决策的问题，每题附「➡️ 推荐答案」和理由。随时可选「先按推荐出待核草案，未决项标待核」。
+
+先给能交付的部分，分开列已知事实、假设和选择。紧急草案不写成长期规则。

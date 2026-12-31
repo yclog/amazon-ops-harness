@@ -1,10 +1,10 @@
 """One strict reader for all exports. Preserve positional headers until ambiguity checks pass."""
 import csv
 import math
+from itertools import chain, islice
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from openpyxl import load_workbook
 
 from kernel.journal import SITES, check
 
@@ -28,13 +28,15 @@ ALIASES = {
     'ad_sales': '广告销售额 7天广告销售额', 'sales': '销售额',
     'orders': '订单 订单量', 'ad_orders': '广告订单 广告订单量 7天广告订单',
     'currency': '币种 货币 结算币种 currency curr currency_code',
-    'sku': 'sku',
+    'sku': 'sku', 'campaign': '广告活动 广告活动名称 campaign_name', 'stage': '阶段 生命周期 lifecycle_stage',
+    'quantity': '数量 qty',
     'msku': 'msku',
     'ref': '单号 货件号 ref',
     'weight': 'chargeable_kg 计费重 计费重量 重量 实重 毛重 weight weight_kg cbm volume 体积 材积',
     'basis_value': 'value declared_value 货值 申报价值 申报金额 分摊基数 basis',
 }
 NAMES = {word: key for key, words in ALIASES.items() for word in [key, *words.split()]}
+NUMERIC = set(ALIASES) - set('store site asin title product_name seasonal label term keyword currency sku msku ref campaign stage'.split()) | {'due','paid'}
 MISSING = (None, '', '-', '--', '#UNCACHED')
 CODES = {
     '€': 'EUR', '£': 'GBP', '¥': 'CNY', '￥': 'CNY', '$': 'USD',
@@ -51,6 +53,15 @@ SITE_NAMES = {
 }
 FOOTER_TOKENS = {'合计', '总计', '汇总', '小计', 'total', 'grand total', 'subtotal', 'sum'}
 ERROR_TOKENS = {'#N/A', '#VALUE!', '#REF!', '#DIV/0!', '#NAME?', '#NUM!', '#NULL!', 'N/A', 'NA'}
+
+
+def classify_cell(value):
+    text = str(value).strip().upper()
+    if text == '#UNCACHED':
+        return 'uncached_excel_formula'
+    if text in ERROR_TOKENS or text in ('#SPILL!', '#CALC!', '#FIELD!', '#GETTING_DATA'):
+        return 'excel_error_value'
+    return 'missing' if value is None or text in MISSING else 'ok'
 
 
 def infer_store_site(store_val):
@@ -75,8 +86,6 @@ def number(value, mode='count', currencies=None):
         s = format(Decimal(str(value)), 'f')
     else:
         s = str(value).strip().upper()
-        if mode == 'money' and isinstance(value, str):
-            check(not re.fullmatch(r'0,\d{3}', s.strip('€£¥￥$ ')), '小数位数不明')
         if mode == 'money':
             for token, code in CODE_TOKENS:
                 if s.startswith(token) or s.endswith(token):
@@ -86,6 +95,10 @@ def number(value, mode='count', currencies=None):
                     break
             if currencies is not None:
                 check(len(currencies) <= 1, '混合币种')
+        if mode == 'money':
+            check(not re.fullmatch(r'0,\d{3}', s), '小数位数不明')
+        if mode == 'decimal':
+            check(not re.fullmatch(r'-?\d{1,3},\d{3}', s), '重量小数位数不明')
         pct = mode == 'ratio' and s.endswith('%')
         if pct:
             s = s[:-1].strip()
@@ -112,16 +125,71 @@ def number(value, mode='count', currencies=None):
 
 
 def safe_number(value, mode='count', currencies=None):
+    if value == '#UNCACHED':
+        return None, 'uncached_excel_formula'
     if value in MISSING:
         return None, None
     if isinstance(value, str) and value.strip().upper() in ERROR_TOKENS:
         return None, 'excel_error_value'
     try:
         return number(value, mode, currencies), None
-    except ValueError as exc:
+    except (ValueError, InvalidOperation) as exc:
         if '币种' in str(exc):
             raise
         return None, 'invalid_number'
+
+
+def locate_header(rows, recipe=None, header_row=None, flow=None):
+    if header_row is not None:
+        check(1 <= header_row <= len(rows), '表头行越界')
+        return header_row
+    found = []
+    for i, row in enumerate(rows[:12], 1):
+        names = {str(x or '').strip().casefold() for x in row}
+        keys = {NAMES.get(x.replace(' ', '_')) for x in names} - {None}
+        if recipe:
+            match = all(x.strip().casefold() in names for x in recipe)
+        elif flow == 'existing':
+            match = keys & {'campaign', 'term', 'keyword'}
+        elif flow == 'month':
+            match = 'asin' in keys and (keys & {'month', 'margin'}) and 'label' not in keys
+        else:
+            required = {'sp_ads': {'term','keyword'}, 'weekly_label': {'label','weekly_sales'},
+                        'selection': {'price'}, 'restock': {'available','weekly_sales'}}
+            match = len(keys) >= 2 and keys & {'asin','sku','msku','ref','term','keyword','campaign'}
+            if flow == 'selection' and 'asin' in keys and 'price' not in keys:
+                match = keys == {'asin'} or bool(keys & {'site','store','title','sku','msku'})
+            elif flow in required:
+                match = match and keys & required[flow] and (flow == 'sp_ads' or 'asin' in keys)
+        if match:
+            found.append(i)
+    check(len(found) == 1, '表头缺失或歧义，请指定 --header-row')
+    return found[0]
+
+
+def resolve_sheet(path, sheet=None, recipe=None, header_row=None, flow=None):
+    if path.suffix.lower() == '.csv':
+        check(not sheet, 'CSV 无工作表')
+        return None
+    check(path.suffix.lower() in ('.xlsx', '.xlsm'), '仅支持 CSV 或 Excel')
+    from openpyxl import load_workbook
+    book = load_workbook(path, read_only=True)
+    try:
+        if sheet or len(book.sheetnames) == 1:
+            check(not sheet or sheet in book.sheetnames, '找不到指定工作表')
+            return sheet or book.sheetnames[0]
+        candidates = []
+        for ws in book:
+            rows = list(islice(ws.values, header_row or 12))
+            try:
+                locate_header(rows[header_row-1:] if header_row else rows, recipe, flow=flow)
+                candidates.append(ws.title)
+            except ValueError:
+                continue
+        check(len(candidates) == 1, '工作表缺失或歧义，请指定 --sheet 或 --month-sheet')
+        return candidates[0]
+    finally:
+        book.close()
 
 
 def raw_rows(path, sheet):
@@ -130,6 +198,7 @@ def raw_rows(path, sheet):
             yield from csv.reader(f, strict=True)
         return
     check(path.suffix.lower() in ('.xlsx', '.xlsm'), '仅支持 CSV 或 Excel')
+    from openpyxl import load_workbook
     formulas = load_workbook(path, read_only=True)
     cached = load_workbook(path, data_only=True, read_only=True)
     try:
@@ -149,13 +218,17 @@ class Table:
         self.first_money = None
         self.companion = None
 
-    def read(self, path, site=None, sheet=None, recipe=None):
+    def read(self, path, site=None, sheet=None, recipe=None, header_row=None, flow=None):
+        check(header_row is None or 1 <= header_row <= 1048576, '表头行越界')
+        sheet = resolve_sheet(Path(path), sheet, recipe, header_row, flow)
         stream = raw_rows(Path(path), sheet)
         try:
-            head = next(stream, [])
+            prefix = list(islice(stream, header_row or 12))
+            offset = locate_header(prefix, recipe, header_row, flow)
+            head = prefix[offset-1]
             names = [str(x or '').strip().casefold() for x in head]
             if recipe:
-                check(len(recipe) in (2, 3), '配方列数无效')
+                check(len(recipe) in (2, 3) and len({x.strip().casefold() for x in recipe}) == len(recipe), '配方列无效')
                 targets = ['ref', 'due', 'paid'] if len(recipe) == 3 else ['ref', 'weight']
                 aliases = {x.strip().casefold(): y for x, y in zip(recipe, targets)}
                 self.headers = []
@@ -170,22 +243,23 @@ class Table:
             known = [x for x in self.headers if x != '_']
             check(len(set(known)) == len(known) and len(set(filter(None, names))) == sum(map(bool, names)),
                   '重复表头或同义列')
-            check(bool(names) and all(names) and '#uncached' not in names, '空表头或未缓存公式')
-            for line in stream:
+            check(known and all(classify_cell(x) == 'ok' for x in names), '空表头、错误值或未缓存公式')
+            if recipe:
+                check(set(targets) <= set(known), '指定列不完整')
+            for line in chain(prefix[offset:], stream):
                 self.current = [x.strip() if isinstance(x, str) else x for x in line]
                 if not any(v not in (None, '') for v in self.current):
                     continue
                 check(len(line) == len(names), '缺行或列数不符')
                 row = {h: v for h, v in zip(self.headers, self.current) if h != '_'}
-                key_cols = [c for c in ('asin', 'store', 'site', 'ref', 'sku', 'msku') if c in row]
-                if not key_cols:
-                    key_cols = [c for c in ('term', 'keyword') if c in row]
-                if any(str(row.get(c) or '').strip().casefold() in FOOTER_TOKENS for c in key_cols):
+                primary = next((c for c in ('ref','asin','sku','msku') if c in row), None)
+                key = row.get(primary)
+                if primary and (str(key).casefold() in FOOTER_TOKENS or
+                                key in MISSING and str(row.get('store')).casefold() in FOOTER_TOKENS):
                     self.ignored.append(row)
                     continue
-                if not recipe:
-                    for field in ('store', 'site'):
-                        check(field not in row or row[field] not in MISSING, '店铺或站点空白')
+                for field in ('store', 'site'):
+                    check(field not in row or classify_cell(row[field]) == 'ok', '店铺或站点空白或错误')
                 if 'site' in row and row['site'] not in MISSING:
                     raw_s = str(row['site']).strip()
                     norm_s = SITE_NAMES.get(raw_s.upper(), SITE_NAMES.get(raw_s))
@@ -199,7 +273,7 @@ class Table:
                         row['site'] = inferred
                         if site and inferred != site:
                             row['_site_mismatch'] = True
-                    elif site and not recipe:
+                    elif site:
                         row['site'] = site
                 self.rows.append(row)
             check(self.rows, '空表')
@@ -239,19 +313,22 @@ class Table:
         # Keep structure, locale and equality, never unknown columns or identifiers.
         selected = []
         control = next((r for r in self.rows if r not in self.bad and r != self.current), None)
-        for r in [self.current if failed else None, self.first_money, *self.bad, control]:
+        for r in [self.current if failed else None, self.first_money, *self.bad, control, self.current, *self.rows[:2]]:
             if r is not None and r not in selected and len(selected) < 6:
                 selected.append(r)
         tokens = {} if tokens is None else tokens
 
         def clean(h, v):
+            if classify_cell(v) == 'excel_error_value':
+                return '#N/A'
             if v in MISSING:
                 return v
             s = str(v)
-            if h in ('store', 'asin', 'term', 'keyword', 'ref', 'sku', 'msku', 'product_name', 'title'):
-                key_val = s.strip().upper() if h == 'asin' else s.strip()
-                return tokens.setdefault((h, key_val), f'K{len(tokens)+1}')
-            if h in ('site', 'currency', 'label', 'seasonal'):
+            if h not in NUMERIC | {'site','currency','label','seasonal','stage'}:
+                key_val = s.strip().upper() if h in ('asin','ref') else s.strip()
+                field_tokens = tokens.setdefault(h, {})
+                return field_tokens.setdefault(key_val, f'K{len(field_tokens)+1}')
+            if h not in NUMERIC:
                 return s if s in (*SITES, *CODES, '是', '否', '新品', '节日', '铺货-B4') else 'OTHER'
             if re.fullmatch(r'[0-9.,%£€¥$ -]{1,32}', s) and len(re.sub(r'\D', '', s)) < 9:
                 return s
@@ -259,7 +336,7 @@ class Table:
 
         rows = [[clean(h, r.get(h) if isinstance(r, dict) else r[i] if i < len(r) else None)
                  for i, h in enumerate(self.headers) if h != '_'] for r in selected]
-        sample = dict(headers=[h for h in self.headers if h != '_'], rows=rows)
+        sample = dict(headers=[h if h in ALIASES or h in ('due','paid') else 'ref' for h in self.headers if h != '_'], rows=rows)
         if self.companion is not None:
             sample['month'] = self.companion.sample(failed, tokens)
         return sample

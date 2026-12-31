@@ -1,18 +1,12 @@
 ---
 name: 04-sp-ads
-description: 领星 SP 广告复查、多币种搜索词筛选、不兼容词隔离、拆组审批与台账记录。
+description: 搜索词与只读活动草案。
 ---
 
-# SP 广告复查与扩词工作流（04-sp-ads）
+# 搜索词与只读活动草案
 
-## 开工必做
-1. 运行 `python tools/context_pack.py --namespace sp_ads --product-id <product_id> --site <site>` 拉取库存覆盖天数、毛利率、不兼容词及适用策略。
-2. 若库存覆盖 `< 10` 天或处于季节末期，优先提示控预算防断货。
+先读 KERNEL.md、ROUTER.md 与 AGENTS.md。唯一入口为 `python ops.py`。先查 `python ops.py context sp_ads --site <站点>`，商品与阶段仅填已知范围。只交只读草案，人工决定后台操作。
 
-## 核心步骤
-1. **确定性筛选与隔离**：运行 `python tools/sp_term_planner.py --terms <搜索词表> --product-id <product_id> --sku-prefix <前缀>`：
-   - 自动识别 UK/EU 金额格式（如 `€1,23`），发现混币种立即停机（退出码 `2`）。
-   - 严格分离 `eligible_terms`（唯一允许进建组草案的词）、`pending_review_terms`（超安全线或高点击待审词）与 `excluded_terms`（基于单品档案确认的不兼容词）。
-   - 缺失订单列保持未知 `null`，绝不误报 0 单。
-2. **只读审批预览**：必要时运行 `python views/render_approval.py --input <proposal.json> --output outputs/<name>.html` 生成带安全边界提示的只读审批页。
-3. **人类拍板提交**：所有广告创建与调价由家人在领星后台确认提交，随后把实际生效回执写入 `memory/events/`。
+按店铺、站点、商品与阶段核对广告归因列。多商品逐组查档案，单品参数不外推。排除不兼容和已投词，缺订单、零点击、零单、高 ACOS 待核。仅 UK 成熟期使用确认的三档线与预算出价。未传阶段的 UK 兼容试算标为 unconfirmed_assumed_mature，禁止直接投放。新品期及欧元站不得套成熟期参数，高 ACOS 隔离为 unconfirmed_acos_limit(G21)。
+
+`python ops.py sp_ads inbox/词.csv --site UK --product-id <商品> --stage mature --margin 12 --existing inbox/活动.csv --output outputs/广告草案.xlsx`。已有词也可逐行放 UTF-8 文本。仅家人操作后台。回执及报告用 `python ops.py decision <动作编号> --receipt <本机回执> --report <报告>`，混杂因素另列，原件仅本机留存。
