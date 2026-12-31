@@ -1,59 +1,14 @@
-# ROUTER.md — 业务流程路由表（可自主演化）
+# 业务速查
 
-本表定义当前生产可用的业务流程。**所有预设流程均可经家人明确授权后重写、合并或退役。**
+从根目录运行 `python ops.py 业务名 输入文件 --site 站点`，可加 `--output outputs/新草案.xlsx`。UK 用 GBP，DE、FR、IT、ES 用 EUR。指定一个站点，先分开店铺和批次。复试同一任务可复用 `--task 编号`。
 
-```json
-{
-  "registry_version": 1,
-  "workflows": [
-    {
-      "workflow_id": "selection",
-      "skill_path": ".agents/skills/01-selection/SKILL.md",
-      "lifecycle_state": "active",
-      "risk_level": "medium",
-      "independent_evidence_count": 2,
-      "accepts": ["选品", "选品初筛", "利润测算", "1688报价评估", "竞品候选"],
-      "excludes": ["在售广告调整", "备货缺口测算"]
-    },
-    {
-      "workflow_id": "listing",
-      "skill_path": ".agents/skills/02-listing/SKILL.md",
-      "lifecycle_state": "active",
-      "risk_level": "medium",
-      "independent_evidence_count": 2,
-      "accepts": ["写Listing", "优化五点", "长描述转HTML", "后台搜索词校验", "多站点文案"],
-      "excludes": ["SP搜索词扩词建组", "周打标"]
-    },
-    {
-      "workflow_id": "weekly_label",
-      "skill_path": ".agents/skills/03-weekly-label/SKILL.md",
-      "lifecycle_state": "active",
-      "risk_level": "medium",
-      "independent_evidence_count": 2,
-      "accepts": ["周打标", "B1-B4分级", "ASIN打标签", "标签复核"],
-      "excludes": ["新建广告活动", "选品初筛"]
-    },
-    {
-      "workflow_id": "sp_ads",
-      "skill_path": ".agents/skills/04-sp-ads/SKILL.md",
-      "lifecycle_state": "active",
-      "risk_level": "high",
-      "independent_evidence_count": 2,
-      "accepts": ["SP广告复查", "搜索词筛选", "建广告结构", "ACOS安全线排查"],
-      "excludes": ["Listing文案撰写", "海运运费分摊"]
-    },
-    {
-      "workflow_id": "restock",
-      "skill_path": ".agents/skills/05-restock/SKILL.md",
-      "lifecycle_state": "active",
-      "risk_level": "high",
-      "independent_evidence_count": 2,
-      "accepts": ["备货测算", "库存缺口", "补货预警", "待调仓核对"],
-      "excludes": ["单纯物流轨迹查询", "Listing文案优化"]
-    }
-  ]
-}
-```
+| 家人想做的事 | 业务名 | 关键口径 |
+|---|---|---|
+| 选品、1688 报价 | selection | ASIN、报价（人民币）。估算与实报分开，以可售包装为准，严格低于 60 元。父子体分开，批次不混算。未知待询价。 |
+| 写文案、回填 | listing | 竞品只供参考，保留使用限制和兼容边界。先校验长描，再逐格回填。人工格来自本品档案及补充锁格。 |
+| 周标签 | weekly_label | ASIN、原标签、周销、毛利率。可加 --month 月表。空白待核，特殊保留。默认按 B 档，非正毛利看月度，已授权三色灯站点按独立口径。 |
+| 搜索词、广告审批 | sp_ads | 客户搜索词、点击、花费、广告销售额、广告订单。带 --product-id，已投词用 --existing 每行一个词的 UTF-8 文本。成熟期英国站可给 --margin 12 表示 12%。欧元站预算和出价留空。 |
+| 采购缺口、调仓 | restock | ASIN、周销、可用库存。按店铺/站点/ASIN 合销量，同组库存分项须一致。可用已含待调仓。默认 8 周，季节品、暴涨、缺失或冲突单列。 |
+| 新业务 | 自拟英文名 | 查 context，问透主键、单位、异常与交付。对账可用 --compare 单号 应付 实付。其余参考 AGENTS.md。 |
 
-## 未命中任何预设流程时（零预设新业务孵化入口）
-立即加载 `.agents/skills/99-meta-evolve/SKILL.md` 与 `.agents/skills/98-business-grill/SKILL.md`，按 **`Explore -> Candidate -> Trial -> Active`** 四阶段从零孵化新流程（先陪家人问透核心口径并完成本次交付，再按意愿沉淀为独立 Skill、脚本、数据契约和考题）。
+多工作表请指定 `--sheet`。全量缺行需要名单或另一周期作对照，单份导出不能证明齐全。对账和广告必须先核同一店铺、商品范围、站点和统计周期。未含币种标识的金额按所选站点计，报价按人民币。未给利润率不可声称符合安全线。SKU 库存、毛利或广告后台执行状态需要现场复核。
