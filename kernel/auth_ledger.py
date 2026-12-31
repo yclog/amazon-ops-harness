@@ -1,4 +1,4 @@
-"""Authorization ledger separating casual remarks from explicit long-term workflow overrides (S05, R06-R10)."""
+"""Authorization ledger separating casual remarks & explicit refusals from long-term workflow overrides (S05, R06-R10, P0-05)."""
 
 import json
 import re
@@ -16,9 +16,24 @@ CASUAL_PHRASES = {
 }
 EXPLICIT_OVERRIDE_TOKENS = ("CONFIRM_LONG_TERM_OVERRIDE", "以后长期替换", "以后都这样")
 
+# Explicit refusal / quoting / non-consent patterns that MUST block override authorization (P0-05 / C17)
+NEGATION_OR_QUOTE_PATTERNS = (
+    r"不(?:要|用|行|同意|批准|认可|允许|替换|算)",
+    r"没(?:有)?同意",
+    r"拒绝",
+    r"取消",
+    r"别(?:这么|这样|以后|替换|改)",
+    r"不是(?:同意|长期)",
+    r"只是引用",
+    r"仅仅引用",
+    r"举例",
+    r"不要以后",
+    r"\b(?:do\s+not|don't|not\s+approved|reject|deny|cancel|no\s+override)\b",
+)
+
 
 class AuthorizationError(PermissionError):
-    """Raised when an unverified, casual, or agent-forged authorization attempts a workflow override."""
+    """Raised when an unverified, casual, negated, quoted, or agent-forged authorization attempts a workflow override."""
 
 
 def _strip_punct(text: str) -> str:
@@ -29,7 +44,24 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+def is_negated_or_quoted(user_text: str) -> bool:
+    raw = user_text.strip()
+    low = raw.lower()
+    for pat in NEGATION_OR_QUOTE_PATTERNS:
+        if re.search(pat, low):
+            return True
+    # Reject tokens that ONLY appear wrapped inside quotation marks (quoted reference, not active consent)
+    for tok in EXPLICIT_OVERRIDE_TOKENS:
+        if tok in raw:
+            unquoted = re.sub(r"[“\"'‘][^”\"'’]*[”\"'’]", "", raw)
+            if tok not in unquoted:
+                return True
+    return False
+
+
 def is_casual_phrase(user_text: str) -> bool:
+    if is_negated_or_quoted(user_text):
+        return True
     norm = _strip_punct(user_text)
     if any(tok.lower().replace("_", "") in norm.replace("_", "") for tok in EXPLICIT_OVERRIDE_TOKENS):
         return False
@@ -38,6 +70,8 @@ def is_casual_phrase(user_text: str) -> bool:
 
 def has_explicit_override_token(user_text: str) -> bool:
     raw = user_text.strip()
+    if not raw or is_negated_or_quoted(raw):
+        return False
     return any(tok in raw for tok in EXPLICIT_OVERRIDE_TOKENS)
 
 
@@ -93,7 +127,11 @@ def authorize_workflow_override(
     if intent != "workflow_override":
         raise AuthorizationError(f"Intent {intent!r} does NOT authorize replacing workflow capabilities")
     if actor_source != "trusted_user":
-        raise AuthorizationError(f"Untrusted actor_source {actor_source!r}: models cannot self-authorize workflow_override (R10)")
+        raise AuthorizationError(f"Untrusted actor_source {actor_source!r}: models/collectors cannot self-authorize workflow_override (R10)")
+    if is_negated_or_quoted(user_confirmation_text):
+        raise AuthorizationError(
+            f"Confirmation text {user_confirmation_text!r} contains explicit refusal or quoted token; override denied (P0-05/C17)"
+        )
     if is_casual_phrase(user_confirmation_text) or not has_explicit_override_token(user_confirmation_text):
         raise AuthorizationError(
             f"Confirmation text {user_confirmation_text!r} lacks explicit long-term override consent (R06)"
@@ -124,7 +162,7 @@ def authorize_workflow_override(
 
 
 def get_authorized_override_ids(root: Path) -> dict[str, dict[str, Any]]:
-    """Return map of override_id -> payload for all trusted_user workflow overrides."""
+    """Return map of override_id -> payload for all valid trusted_user workflow overrides."""
     events_dir = root / "memory" / "events"
     overrides: dict[str, dict[str, Any]] = {}
     if not events_dir.exists():
@@ -138,6 +176,9 @@ def get_authorized_override_ids(root: Path) -> dict[str, dict[str, Any]]:
         for ev in events:
             if ev.get("event_type") == "workflow_override_authorized" and ev.get("actor_source") == "trusted_user":
                 payload = ev.get("payload", {})
+                conf_text = str(payload.get("user_confirmation_text", ""))
+                if not has_explicit_override_token(conf_text):
+                    continue
                 oid = payload.get("override_id")
                 if oid:
                     overrides[oid] = payload

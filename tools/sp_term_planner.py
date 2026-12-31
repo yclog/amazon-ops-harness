@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Hardened SP search-term planner: locale-aware currency parsing, strict header matching, memory linking, and safe bucketing."""
+"""Hardened SP search-term planner: locale parsing, attribution priority, site-scoped memory, decision IDs & runtime."""
 
 import argparse
 import csv
 import json
-import re
 import sys
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -13,17 +14,19 @@ if __package__ in (None, ""):
 
 from kernel.memory_store import MemoryStore
 from kernel.release_gate import verify_protected_intact
+from kernel.tool_runtime import begin_run, finish_run, get_active_build_info
 
-# Strict priority order: customer search term ALWAYS beats generic 'keyword'
 SEARCH_TERM_PRIORITY = [
     "客户搜索词", "用户搜索词", "买家搜索词", "搜索词",
     "Customer Search Term", "Search Term", "customer_search_term", "term", "keyword",
 ]
 CLICK_HEADERS = {"点击", "点击量", "Clicks", "clicks"}
 SPEND_HEADERS = {"花费", "广告花费", "支出", "Spend", "spend"}
-# Prioritized: attributed ad columns beat generic totals when a Lingxing export carries both.
 SALES_PRIORITY = ["广告销售额", "7天广告销售额", "Sales", "销售额"]
 ORDER_PRIORITY = ["广告订单", "广告订单量", "7天广告订单", "Orders", "订单量", "订单"]
+CAMPAIGN_HEADERS = {"广告活动", "活动", "Campaign", "campaign_name"}
+ADGROUP_HEADERS = {"广告组", "Ad Group", "ad_group_name"}
+DATE_WINDOW_HEADERS = {"时间范围", "日期范围", "日期", "Date", "date_window"}
 
 CURRENCY_SYMBOLS = {"£": "GBP", "€": "EUR", "$": "USD", "¥": "CNY"}
 
@@ -43,7 +46,7 @@ def normalize_term(term: str) -> str:
 
 
 def parse_locale_money(val) -> tuple[float | None, str | None]:
-    """Parse UK ('£1,234.56') and EU ('€1,23', '1.234,56 €') values safely without 100x inflation."""
+    """Parse UK ('£1,234.56') and EU ('€1,23', '1.234,56 €', '€1,234') safely."""
     if val is None:
         return None, None
     raw = str(val).strip()
@@ -57,16 +60,12 @@ def parse_locale_money(val) -> tuple[float | None, str | None]:
             raw = raw.replace(sym, "")
     raw = raw.replace("%", "").replace("\u00a0", "").replace(" ", "").strip()
 
-    # Determine decimal separator from comma/dot layout
     if "," in raw and "." in raw:
         if raw.rfind(",") > raw.rfind("."):
-            # EU style: 1.234,56
             raw = raw.replace(".", "").replace(",", ".")
         else:
-            # UK/US style: 1,234.56
             raw = raw.replace(",", "")
     elif "," in raw:
-        # Check if comma acts as decimal separator (e.g. 1,23 or 12,5) vs thousands (1,234)
         parts = raw.split(",")
         if len(parts) == 2 and len(parts[1]) in (1, 2):
             raw = raw.replace(",", ".")
@@ -100,7 +99,6 @@ def find_unique_col(headers: list[str], candidates: set[str]) -> int | None:
 
 
 def load_term_records(path: Path, sheet: str | None = None, allow_plain_txt: bool = True) -> tuple[list[dict], bool, bool, set[str]]:
-    """Returns (records, has_metrics, has_orders_col, currencies_seen)."""
     suffix = path.suffix.lower()
     if suffix == ".txt":
         if not allow_plain_txt:
@@ -132,6 +130,9 @@ def load_term_records(path: Path, sheet: str | None = None, allow_plain_txt: boo
     sp_idx = find_unique_col(headers, SPEND_HEADERS)
     sa_idx = find_prioritized_col(headers, SALES_PRIORITY)
     o_idx = find_prioritized_col(headers, ORDER_PRIORITY)
+    camp_idx = find_unique_col(headers, CAMPAIGN_HEADERS)
+    ag_idx = find_unique_col(headers, ADGROUP_HEADERS)
+    dw_idx = find_unique_col(headers, DATE_WINDOW_HEADERS)
     has_metrics = any(x is not None for x in (c_idx, sp_idx, sa_idx, o_idx))
     has_orders_col = o_idx is not None
     currencies: set[str] = set()
@@ -144,6 +145,12 @@ def load_term_records(path: Path, sheet: str | None = None, allow_plain_txt: boo
         if not t:
             continue
         rec: dict = {"term": t}
+        if camp_idx is not None and camp_idx < len(r) and r[camp_idx]:
+            rec["source_campaign"] = str(r[camp_idx]).strip()
+        if ag_idx is not None and ag_idx < len(r) and r[ag_idx]:
+            rec["source_ad_group"] = str(r[ag_idx]).strip()
+        if dw_idx is not None and dw_idx < len(r) and r[dw_idx]:
+            rec["date_window"] = str(r[dw_idx]).strip()
         if has_metrics:
             clicks_val, _ = parse_locale_money(r[c_idx]) if (c_idx is not None and c_idx < len(r)) else (None, None)
             spend_val, sp_cur = parse_locale_money(r[sp_idx]) if (sp_idx is not None and sp_idx < len(r)) else (None, None)
@@ -161,12 +168,17 @@ def load_term_records(path: Path, sheet: str | None = None, allow_plain_txt: boo
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Hardened SP search-term planner (v1.0).")
+    parser = argparse.ArgumentParser(description="Hardened SP search-term planner (v1.1).")
     parser.add_argument("--no-boot-check", action="store_true")
+    parser.add_argument("--no-runtime", action="store_true")
+    parser.add_argument("--runtime-root", default=None)
+    parser.add_argument("--task-id", default=None)
     parser.add_argument("--terms", required=True)
     parser.add_argument("--sheet", default=None)
     parser.add_argument("--existing", default=None)
-    parser.add_argument("--product-id", default=None, help="Load margin, incompatible keywords, and stock cover from memory_store")
+    parser.add_argument("--product-id", default=None)
+    parser.add_argument("--site", default=None)
+    parser.add_argument("--store", default=None)
     parser.add_argument("--memory-root", default=None)
     parser.add_argument("--sku-prefix", required=True)
     parser.add_argument("--asin", default="")
@@ -177,7 +189,7 @@ def main():
     parser.add_argument("--budget", type=float, default=5.0)
     parser.add_argument("--margin-pct", type=float, default=None)
     parser.add_argument("--bleeder-clicks", type=int, default=8)
-    parser.add_argument("--exclude-tokens", default="", help="Comma-separated incompatible tokens, e.g. 'motorcycle,electric car'")
+    parser.add_argument("--exclude-tokens", default="")
     parser.add_argument("--out-json", default=None)
     args = parser.parse_args()
 
@@ -187,23 +199,42 @@ def main():
             print(json.dumps({"error": "protected_kernel_tampered", "issues": issues}, ensure_ascii=False))
             sys.exit(1)
 
+    rt_root = Path(args.runtime_root).resolve() if args.runtime_root else None
+    run_info = None
+    if not args.no_runtime:
+        run_info = begin_run(rt_root, workflow_id="sp_ads", tool_name="sp_term_planner.py", task_id=args.task_id, input_path=Path(args.terms))
+
     margin_pct = args.margin_pct
     incompatible_tokens = {t.strip().lower() for t in args.exclude_tokens.split(",") if t.strip()}
     stockout_warning = None
+    stale_snapshot_warning = None
 
     if args.product_id:
         store = MemoryStore(Path(args.memory_root) if args.memory_root else None)
-        ctx = store.query_active(entity_id=args.product_id)
+        # P1-10: Pass site into query_active so site-scoped memories never leak across sites
+        ctx = store.query_active(namespace="sp_ads", entity_id=args.product_id, site=args.site)
         for pf in ctx["product_facts"]:
             p = pf["payload"]
             for tok in p.get("incompatible_keywords", []):
                 incompatible_tokens.add(str(tok).strip().lower())
-        for snap in ctx["derived_snapshots"]:
+        if ctx["derived_snapshots"]:
+            snap = ctx["derived_snapshots"][0]  # latest snapshot only
             sp = snap["payload"]
+            obs_date_str = sp.get("observed_date")
+            is_fresh = True
+            if obs_date_str:
+                try:
+                    obs_dt = datetime.strptime(obs_date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                    age_days = (datetime.now(timezone.utc) - obs_dt).days
+                    if age_days > 14:
+                        is_fresh = False
+                        stale_snapshot_warning = f"Snapshot from {obs_date_str} is {age_days}d old; verify current stock/margin"
+                except ValueError:
+                    pass
             if margin_pct is None and sp.get("gross_margin_30d_ratio") is not None:
                 margin_pct = float(sp["gross_margin_30d_ratio"]) * 100.0
             doc = sp.get("days_of_cover")
-            if doc is not None and float(doc) < 10.0:
+            if is_fresh and doc is not None and float(doc) < 10.0:
                 stockout_warning = f"Low days_of_cover ({doc}d < 10d): hold budget expansion until restocked"
 
     try:
@@ -215,6 +246,8 @@ def main():
             ex_recs, _, _, _ = load_term_records(Path(args.existing))
             existing_set = {r["term"] for r in ex_recs}
     except Exception as exc:
+        if run_info:
+            finish_run(rt_root, run_id=run_info["run_id"], status="error", exit_code=2, error_message=str(exc))
         print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
         sys.exit(2)
 
@@ -233,13 +266,30 @@ def main():
                 "spend": r.get("spend"),
                 "sales": r.get("sales"),
                 "orders": r.get("orders"),
+                "orders_unknown_partial": False,
+                "source_campaigns": [r["source_campaign"]] if r.get("source_campaign") else [],
+                "source_ad_groups": [r["source_ad_group"]] if r.get("source_ad_group") else [],
+                "date_windows": [r["date_window"]] if r.get("date_window") else [],
             }
         else:
             duplicates_merged += 1
+            cur_item = agg[t]
+            # P1-10: Merging None orders with numeric 0 orders MUST NOT become certain zero orders!
+            if has_orders_col:
+                prev_o = cur_item["orders"]
+                next_o = r.get("orders")
+                if (prev_o is None and next_o is not None) or (prev_o is not None and next_o is None):
+                    cur_item["orders_unknown_partial"] = True
             for k in ("clicks", "spend", "sales", "orders"):
                 rv = r.get(k)
                 if rv is not None:
-                    agg[t][k] = (agg[t][k] or 0) + rv
+                    cur_item[k] = (cur_item[k] or 0) + rv
+            if r.get("source_campaign") and r["source_campaign"] not in cur_item["source_campaigns"]:
+                cur_item["source_campaigns"].append(r["source_campaign"])
+            if r.get("source_ad_group") and r["source_ad_group"] not in cur_item["source_ad_groups"]:
+                cur_item["source_ad_groups"].append(r["source_ad_group"])
+            if r.get("date_window") and r["date_window"] not in cur_item["date_windows"]:
+                cur_item["date_windows"].append(r["date_window"])
 
     eligible_terms: list[dict] = []
     pending_review_terms: list[dict] = []
@@ -251,7 +301,6 @@ def main():
         if has_metrics:
             spend = stat["spend"]
             sales = stat["sales"]
-            # Use raw unrounded ratio for safety comparison, format only at output
             acos_raw = (100.0 * spend / sales) if (spend is not None and sales is not None and sales > 0) else None
             stat["acos_pct"] = round(acos_raw, 2) if acos_raw is not None else None
             stat["spend"] = round(spend, 2) if spend is not None else None
@@ -269,7 +318,9 @@ def main():
 
         alerts = []
         if has_metrics:
-            if has_orders_col and stat["orders"] == 0 and (stat["clicks"] or 0) >= args.bleeder_clicks:
+            if stat.get("orders_unknown_partial"):
+                alerts.append("orders_partially_unknown")
+            if has_orders_col and stat["orders"] == 0 and not stat.get("orders_unknown_partial") and (stat["clicks"] or 0) >= args.bleeder_clicks:
                 alerts.append(f"zero_orders_with_{stat['clicks']}_clicks")
             elif not has_orders_col and (stat["clicks"] or 0) >= args.bleeder_clicks and (stat["sales"] is None or stat["sales"] == 0):
                 alerts.append(f"orders_column_missing_with_{stat['clicks']}_clicks")
@@ -283,19 +334,23 @@ def main():
         else:
             eligible_terms.append(stat)
 
-    # ONLY eligible_terms enter campaign drafts! (Fixes P1-04)
+    currency_out = sorted(currencies)[0] if len(currencies) == 1 else None
+    batch_id = f"dec_{uuid.uuid4().hex[:10]}"
+    build_info = get_active_build_info(rt_root)
     eligible_names = [x["term"] for x in eligible_terms]
     campaigns = []
     group_num = args.start_group
     for i in range(0, len(eligible_names), args.batch_size):
         batch = eligible_names[i : i + args.batch_size]
         for match_type, bid in [("BROAD", args.broad_bid), ("EXACT", args.exact_bid)]:
+            aid = f"act_{uuid.uuid4().hex[:10]}"
             campaigns.append({
+                "action_id": aid,
                 "campaign_name": f"{args.sku_prefix}-{match_type}-{group_num}",
                 "ad_group_name": f"{args.sku_prefix}-{match_type}-{group_num}",
                 "match_type": match_type,
                 "bidding_strategy": "FIXED_BIDS",
-                "currency": sorted(currencies)[0] if len(currencies) == 1 else None,
+                "currency": currency_out,
                 "daily_budget": args.budget,
                 "top_of_search_modifier_pct": 0,
                 "default_bid": bid,
@@ -304,9 +359,12 @@ def main():
             })
         group_num += 1
 
-    currency_out = sorted(currencies)[0] if len(currencies) == 1 else None
     proposal = {
         "status": "draft_pending_human_approval",
+        "decision_batch_id": batch_id,
+        "build_id": build_info["build_id"],
+        "store": args.store,
+        "site": args.site,
         "asin": args.asin,
         "product_id": args.product_id,
         "sku_prefix": args.sku_prefix,
@@ -315,6 +373,7 @@ def main():
         "has_orders_col": has_orders_col,
         "acos_safety_line_pct": safety_line,
         "stockout_warning": stockout_warning,
+        "stale_snapshot_warning": stale_snapshot_warning,
         "summary": {
             "raw_row_count": len(raw_recs),
             "duplicates_merged": duplicates_merged,
@@ -335,6 +394,25 @@ def main():
         out_p = Path(args.out_json)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(proposal, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if run_info:
+        anom = []
+        if any(any("orders_partially_unknown" in a for a in p["alerts"]) for p in pending_review_terms):
+            anom.append("orders_partially_unknown")
+        if stale_snapshot_warning:
+            anom.append("stale_product_snapshot")
+        finish_run(
+            rt_root,
+            run_id=run_info["run_id"],
+            status="ok",
+            exit_code=0,
+            input_count=len(raw_recs),
+            ok_count=len(eligible_terms),
+            review_count=len(pending_review_terms),
+            anomalies=anom,
+        )
+        proposal["task_id"] = run_info["task_id"]
+        proposal["run_id"] = run_info["run_id"]
 
     print(json.dumps(proposal, ensure_ascii=False, indent=2))
 

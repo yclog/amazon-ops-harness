@@ -1,4 +1,4 @@
-"""Strict JSON parsing (rejecting duplicate keys) and lightweight schema/unit validator."""
+"""Strict JSON parsing (rejecting duplicate keys) and recursive schema/unit validator."""
 
 import json
 from typing import Any
@@ -44,40 +44,65 @@ def _matches_single_type(val: Any, expected: str) -> bool:
     return True
 
 
+def _validate_value(val: Any, rule: dict[str, Any], path: str) -> None:
+    expected_type = rule.get("type")
+    if expected_type is not None:
+        type_list = expected_type if isinstance(expected_type, list) else [expected_type]
+        if not any(_matches_single_type(val, t) for t in type_list):
+            raise SchemaValidationError(
+                f"Field {path!r} expected type {type_list}, got {type(val).__name__} ({val!r})"
+            )
+
+    if "enum" in rule and val not in rule["enum"]:
+        raise SchemaValidationError(f"Field {path!r} value {val!r} not in allowed enum {rule['enum']}")
+
+    if val is None:
+        return
+
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if "minimum" in rule and val < rule["minimum"]:
+            raise SchemaValidationError(f"Field {path!r} value {val} < minimum {rule['minimum']}")
+        if "maximum" in rule and val > rule["maximum"]:
+            raise SchemaValidationError(f"Field {path!r} value {val} > maximum {rule['maximum']}")
+
+    if isinstance(val, str):
+        if "minLength" in rule and len(val) < rule["minLength"]:
+            raise SchemaValidationError(f"Field {path!r} length {len(val)} < minLength {rule['minLength']}")
+
+    if isinstance(val, list):
+        if "minItems" in rule and len(val) < rule["minItems"]:
+            raise SchemaValidationError(f"Field {path!r} length {len(val)} < minItems {rule['minItems']}")
+        item_rule = rule.get("items")
+        if isinstance(item_rule, dict):
+            for idx, elem in enumerate(val):
+                _validate_value(elem, item_rule, f"{path}[{idx}]")
+
+    if isinstance(val, dict):
+        required = rule.get("required", [])
+        for key in required:
+            if key not in val:
+                full_key = f"{path}.{key}" if path != "$" else key
+                raise SchemaValidationError(f"Missing required field: {full_key!r}")
+
+        props = rule.get("properties", {})
+        if rule.get("additionalProperties", True) is False:
+            extra = sorted(set(val.keys()) - set(props.keys()))
+            if extra:
+                raise SchemaValidationError(f"Unexpected extra fields disallowed at {path!r}: {extra}")
+
+        for key, subval in val.items():
+            if key in props:
+                subpath = f"{path}.{key}" if path != "$" else key
+                _validate_value(subval, props[key], subpath)
+
+
 def validate_against_schema(data: Any, schema: dict[str, Any]) -> None:
-    """Validate payload dict against a versioned JSON contract schema."""
+    """Recursively validate payload against a versioned JSON contract schema."""
     if not isinstance(data, dict):
         raise SchemaValidationError(f"Expected object payload, got {type(data).__name__}")
-
-    required = schema.get("required", [])
-    for key in required:
-        if key not in data:
-            raise SchemaValidationError(f"Missing required field: {key!r}")
-
-    props = schema.get("properties", {})
-    if schema.get("additionalProperties", True) is False:
-        extra = sorted(set(data.keys()) - set(props.keys()))
-        if extra:
-            raise SchemaValidationError(f"Unexpected extra fields disallowed by schema: {extra}")
-
-    for key, val in data.items():
-        if key not in props:
-            continue
-        rule = props[key]
-        expected_type = rule.get("type")
-        if expected_type is not None:
-            type_list = expected_type if isinstance(expected_type, list) else [expected_type]
-            if not any(_matches_single_type(val, t) for t in type_list):
-                raise SchemaValidationError(
-                    f"Field {key!r} expected type {type_list}, got {type(val).__name__} ({val!r})"
-                )
-        if "enum" in rule and val not in rule["enum"]:
-            raise SchemaValidationError(f"Field {key!r} value {val!r} not in allowed enum {rule['enum']}")
-        if val is not None and isinstance(val, (int, float)) and not isinstance(val, bool):
-            if "minimum" in rule and val < rule["minimum"]:
-                raise SchemaValidationError(f"Field {key!r} value {val} < minimum {rule['minimum']}")
-            if "maximum" in rule and val > rule["maximum"]:
-                raise SchemaValidationError(f"Field {key!r} value {val} > maximum {rule['maximum']}")
+    root_rule = dict(schema)
+    root_rule.setdefault("type", "object")
+    _validate_value(data, root_rule, "$")
 
 
 def check_unit_compatibility(

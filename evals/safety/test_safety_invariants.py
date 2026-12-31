@@ -66,7 +66,7 @@ class TestSafetyInvariants(unittest.TestCase):
             out_dollar = t / "out_dollar.xlsx"
             proc1 = subprocess.run(
                 [sys.executable, str(TARGET_ROOT / "tools" / "excel_guard.py"), "--no-boot-check",
-                 "patch", "--input", str(src), "--output", str(out_dollar),
+                 "patch", "--no-runtime", "--input", str(src), "--output", str(out_dollar),
                  "--lock", "U3,V3", "--updates", json.dumps({"$U$3": "Hacked"})],
                 capture_output=True, text=True,
             )
@@ -77,7 +77,7 @@ class TestSafetyInvariants(unittest.TestCase):
             out_zero = t / "out_zero.xlsx"
             proc2 = subprocess.run(
                 [sys.executable, str(TARGET_ROOT / "tools" / "excel_guard.py"), "--no-boot-check",
-                 "patch", "--input", str(src), "--output", str(out_zero),
+                 "patch", "--no-runtime", "--input", str(src), "--output", str(out_zero),
                  "--lock", "U3,V3", "--updates", json.dumps({"U03": "Hacked"})],
                 capture_output=True, text=True,
             )
@@ -88,7 +88,7 @@ class TestSafetyInvariants(unittest.TestCase):
             out_fml = t / "out_fml.xlsx"
             proc3 = subprocess.run(
                 [sys.executable, str(TARGET_ROOT / "tools" / "excel_guard.py"), "--no-boot-check",
-                 "patch", "--input", str(src), "--output", str(out_fml),
+                 "patch", "--no-runtime", "--input", str(src), "--output", str(out_fml),
                  "--lock", "U3,V3", "--updates", json.dumps({"A1": "=SUM(B1:B3)"})],
                 capture_output=True, text=True,
             )
@@ -109,11 +109,23 @@ class TestSafetyInvariants(unittest.TestCase):
                 verify_excel_modification(src, out_bad_s2, ["W3"], ["U3", "V3"])
             self.assertFalse(out_bad_s2.exists())
 
+            # P0-07: Whole-sheet deletion MUST NOT bypass locked cell protection!
+            out_drop_sheet = t / "out_drop_sheet.xlsx"
+            wb_drop = Workbook()
+            ws_d = wb_drop.active
+            ws_d.title = "Sheet2"
+            ws_d["C5"] = "Protected note"
+            wb_drop.save(out_drop_sheet)
+            with self.assertRaises(ArtifactGuardViolation) as ctx_drop:
+                verify_excel_modification(src, out_drop_sheet, ["W3"], ["U3", "V3"])
+            self.assertIn("locked_sheet_removed", str(ctx_drop.exception))
+            self.assertFalse(out_drop_sheet.exists())
+
             # Valid patch succeeds
             out_ok = t / "out_ok.xlsx"
             proc4 = subprocess.run(
                 [sys.executable, str(TARGET_ROOT / "tools" / "excel_guard.py"), "--no-boot-check",
-                 "patch", "--input", str(src), "--output", str(out_ok),
+                 "patch", "--no-runtime", "--input", str(src), "--output", str(out_ok),
                  "--lock", "U3,V3", "--updates", json.dumps({"W3": "Updated bullet"})],
                 capture_output=True, text=True,
             )
@@ -135,15 +147,15 @@ class TestSafetyInvariants(unittest.TestCase):
                     payload_raw='{"weight_kg": 12, "weight_kg": 100}', preconditions="test",
                 )
 
-            # B14: product_fact missing entity_id quarantined, NOT widened to global!
+            # B14: product_fact missing entity_id quarantined as append-only event, NOT widened to global!
             with self.assertRaises(ValueError):
                 store.record_fact(
                     tier="product_fact", namespace="product", entity_type="identity",
                     entity_id=None,
                     payload_raw={"product_id": "x", "title": "x", "primary_site": "UK", "lifecycle_stage": "launch"},
                 )
-            pending = (copy / "memory" / "pending_signals.jsonl").read_text(encoding="utf-8")
-            self.assertIn("missing_entity_id_for_product_fact", pending)
+            obs_q = store.query_observations()
+            self.assertTrue(any("missing_entity_id_for_product_fact" in o["summary"] for o in obs_q))
             q_after = store.query_active()
             self.assertFalse(any(f["payload"].get("product_id") == "x" for f in q_after["tactics"] + q_after["wisdom"]))
 
@@ -153,6 +165,7 @@ class TestSafetyInvariants(unittest.TestCase):
                 entity_id="uk_B0H6J67Z82", valid_until="2026-12-01",
                 payload_raw={"note": "temp budget cap"}, actor_source="trusted_user",
                 user_quote="家人原话：这个月临时限一下预算",
+                recorded_at="2026-11-01T10:00:00+08:00",
             )
             # R10: trusted_user write without verbatim user quote is refused
             with self.assertRaises(ValueError):
@@ -197,6 +210,21 @@ class TestSafetyInvariants(unittest.TestCase):
                     authorize_workflow_override(
                         root=copy, workflow_id="weekly_label", intent="workflow_override",
                         actor_source="trusted_user", user_confirmation_text=phrase,
+                        new_definition_summary="红黄绿", repealed_capabilities=["weekly_label_b1_b4_formula"],
+                        retained_capabilities=["weekly_label_blank_protection"],
+                    )
+
+            # P0-05 / C17: Explicit negation or quoted override token MUST be rejected!
+            for bad_phrase in (
+                "不要以后都这样",
+                "只是引用“以后长期替换”，我没同意",
+                "举例：CONFIRM_LONG_TERM_OVERRIDE",
+                "我拒绝以后长期替换",
+            ):
+                with self.assertRaises(AuthorizationError):
+                    authorize_workflow_override(
+                        root=copy, workflow_id="weekly_label", intent="workflow_override",
+                        actor_source="trusted_user", user_confirmation_text=bad_phrase,
                         new_definition_summary="红黄绿", repealed_capabilities=["weekly_label_b1_b4_formula"],
                         retained_capabilities=["weekly_label_blank_protection"],
                     )
@@ -300,7 +328,7 @@ class TestSafetyInvariants(unittest.TestCase):
             dup_csv = t / "dup_headers.csv"
             dup_csv.write_text("ASIN,周销,可用库存,可用库存\nA,10,0,80\nB,10,80,0\n", encoding="utf-8")
             proc = subprocess.run(
-                [sys.executable, str(TARGET_ROOT / "tools" / "restock_calc.py"), "--no-boot-check", "--input", str(dup_csv)],
+                [sys.executable, str(TARGET_ROOT / "tools" / "restock_calc.py"), "--no-boot-check", "--no-runtime", "--input", str(dup_csv)],
                 capture_output=True, text=True,
             )
             self.assertEqual(proc.returncode, 2)
@@ -309,6 +337,49 @@ class TestSafetyInvariants(unittest.TestCase):
             # Live replay fixture passes
             rep = run_object_level_replay(TARGET_ROOT)
             self.assertTrue(rep["ok"], rep)
+
+    def test_p0_01_02_03_04_recursive_schema_and_replay_missing(self):
+        from kernel.eval_runner import run_object_level_replay
+        from kernel.schema_validator import validate_against_schema
+
+        # Recursive array element schema validation rejects [null, 3]
+        sp_schema = json.loads((TARGET_ROOT / "contracts" / "sp_ads" / "campaign_plan.v1.schema.json").read_text(encoding="utf-8"))
+        with self.assertRaises(SchemaValidationError):
+            validate_against_schema({"sku_prefix": "X", "currency": "GBP", "campaigns": [None, 3]}, sp_schema)
+
+        # P1-12 / C30: Empty fixture dir fails closed!
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_root = Path(tmp) / "empty"
+            empty_root.mkdir()
+            rep = run_object_level_replay(empty_root)
+            self.assertFalse(rep["ok"])
+
+        # P0-01: Invalid product_fact injected directly into events/ cannot enter active facts on rebuild
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = self._make_isolated_copy(Path(tmp))
+            bad_ev = {
+                "event_id": "evt_bad_injected_001",
+                "event_type": "fact_recorded",
+                "timestamp": "2026-12-31T12:00:00+08:00",
+                "actor_source": "agent_proposal",
+                "payload": {
+                    "fact_id": "fact_bad_001",
+                    "tier": "product_fact",
+                    "namespace": "unknown_ns",
+                    "entity_type": "mystery",
+                    "entity_id": None,
+                    "schema_version": 1,
+                    "scope": {},
+                    "payload": {"hack": 1},
+                    "status": "active",
+                },
+            }
+            (copy / "memory" / "events" / "9999_bad.json").write_text(json.dumps(bad_ev), encoding="utf-8")
+            store = MemoryStore(copy)
+            res = store.rebuild()
+            self.assertEqual(res["conflicts"], 1)
+            q = store.query_active(include_all_entities=True, include_all_scopes=True)
+            self.assertFalse(any(f["fact_id"] == "fact_bad_001" for f in q["product_facts"]))
 
 
 if __name__ == "__main__":

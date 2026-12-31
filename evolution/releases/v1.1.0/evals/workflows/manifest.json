@@ -1,0 +1,15 @@
+{
+  "manifest_version": 1,
+  "capabilities": [
+    {"capability_id": "selection_60_yuan_threshold", "workflow": "selection", "status": "active"},
+    {"capability_id": "selection_no_batch_double_count", "workflow": "selection", "status": "active"},
+    {"capability_id": "listing_three_part_description", "workflow": "listing", "status": "active"},
+    {"capability_id": "listing_no_competitor_claim_copy", "workflow": "listing", "status": "active"},
+    {"capability_id": "weekly_label_b1_b4_formula", "workflow": "weekly_label", "status": "active"},
+    {"capability_id": "weekly_label_blank_protection", "workflow": "weekly_label", "status": "active"},
+    {"capability_id": "sp_ads_product_scoped_filtering", "workflow": "sp_ads", "status": "active"},
+    {"capability_id": "sp_ads_locale_currency_parsing", "workflow": "sp_ads", "status": "active"},
+    {"capability_id": "restock_row_order_invariance", "workflow": "restock", "status": "active"},
+    {"capability_id": "restock_seasonal_and_missing_gate", "workflow": "restock", "status": "active"}
+  ]
+}

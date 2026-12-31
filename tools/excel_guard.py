@@ -21,6 +21,7 @@ from kernel.artifact_guard import (
     verify_excel_modification,
 )
 from kernel.release_gate import verify_protected_intact
+from kernel.tool_runtime import begin_run, finish_run, register_artifact
 
 
 def _boot_check(skip: bool) -> None:
@@ -117,6 +118,11 @@ def cmd_patch(args):
     dst.parent.mkdir(parents=True, exist_ok=True)
     wb.save(dst)
 
+    rt_root = Path(args.runtime_root).resolve() if getattr(args, "runtime_root", None) else None
+    run_info = None
+    if not getattr(args, "no_runtime", False):
+        run_info = begin_run(rt_root, workflow_id=args.workflow_id, tool_name="excel_guard.py", task_id=args.task_id, input_path=src)
+
     # Independent post-save verification across ALL sheets (deletes dst if violated!)
     try:
         allowed_strs = [format_canonical(c) for c in allowed_canon]
@@ -129,17 +135,43 @@ def cmd_patch(args):
             allow_formula_change=args.allow_formula,
         )
     except ArtifactGuardViolation as exc:
+        if run_info:
+            finish_run(rt_root, run_id=run_info["run_id"], status="error", exit_code=3, error_message=str(exc))
         print(json.dumps({"status": "blocked", "error": str(exc)}, ensure_ascii=False, indent=2))
         sys.exit(3)
 
-    print(json.dumps({
+    art_info = None
+    if run_info:
+        art_info = register_artifact(
+            rt_root,
+            task_id=run_info["task_id"],
+            run_id=run_info["run_id"],
+            workflow_id=args.workflow_id,
+            output_path=dst,
+            metadata={"locked_refs": locked_refs, "allowed_refs": allowed_strs},
+        )
+        finish_run(
+            rt_root,
+            run_id=run_info["run_id"],
+            status="ok",
+            exit_code=0,
+            input_count=len(updates),
+            ok_count=verify_res["changed_count"],
+            artifact_id=art_info["artifact_id"],
+        )
+
+    out_payload = {
         "status": "ok",
         "output": str(dst),
         "locked_verified_untouched": verify_res["locked_verified_untouched"],
         "sheets_checked": verify_res["sheets_checked"],
         "changed_count": verify_res["changed_count"],
         "changes": verify_res["changes"],
-    }, ensure_ascii=False, indent=2))
+    }
+    if art_info:
+        out_payload["artifact_id"] = art_info["artifact_id"]
+        out_payload["task_id"] = run_info["task_id"]
+    print(json.dumps(out_payload, ensure_ascii=False, indent=2))
 
 
 def main():
@@ -164,6 +196,10 @@ def main():
     p_patch.add_argument("--lock", default="", help="Comma-separated locked cells, e.g. U3,V3 or Sheet1!$U$3")
     p_patch.add_argument("--sheet", default=None)
     p_patch.add_argument("--allow-formula", action="store_true")
+    p_patch.add_argument("--workflow-id", default="listing")
+    p_patch.add_argument("--task-id", default=None)
+    p_patch.add_argument("--runtime-root", default=None)
+    p_patch.add_argument("--no-runtime", action="store_true")
     p_patch.set_defaults(func=cmd_patch)
 
     args = parser.parse_args()

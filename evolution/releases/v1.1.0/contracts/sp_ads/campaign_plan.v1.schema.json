@@ -1,0 +1,33 @@
+{
+  "namespace": "sp_ads",
+  "entity_type": "campaign_plan",
+  "schema_version": 1,
+  "description": "Proposed SP advertising campaign batch awaiting human approval.",
+  "required": ["sku_prefix", "currency", "campaigns"],
+  "additionalProperties": false,
+  "properties": {
+    "product_id": {"type": ["string", "null"]},
+    "asin": {"type": ["string", "null"]},
+    "site": {"type": ["string", "null"], "enum": ["UK", "DE", "FR", "IT", "ES", null]},
+    "sku_prefix": {"type": "string", "minLength": 1},
+    "currency": {"type": "string", "enum": ["GBP", "EUR", "CNY"]},
+    "daily_budget_minor": {"type": ["integer", "null"], "minimum": 0, "unit": "currency_minor_unit"},
+    "campaigns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["campaign_name", "match_type", "keywords"],
+        "properties": {
+          "campaign_name": {"type": "string", "minLength": 1},
+          "ad_group_name": {"type": "string"},
+          "match_type": {"type": "string", "enum": ["BROAD", "EXACT", "PHRASE", "AUTO"]},
+          "bidding_strategy": {"type": "string"},
+          "currency": {"type": ["string", "null"], "enum": ["GBP", "EUR", "CNY", null]},
+          "daily_budget": {"type": "number", "minimum": 0.0},
+          "default_bid": {"type": "number", "minimum": 0.0},
+          "keywords": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    }
+  }
+}

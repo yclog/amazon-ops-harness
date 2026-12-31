@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Independent 4-gate evaluator: safety invariants, workflow capabilities, object-level replay, and routing checks."""
+"""Independent 4-gate evaluator: safety invariants, evidence pipeline, mandatory capabilities, replay & routing."""
 
 import argparse
-import csv
 import hashlib
 import json
 import os
@@ -18,6 +17,20 @@ if __package__ in (None, ""):
 from kernel.auth_ledger import get_authorized_override_ids
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+
+# P1-12 / C30: Baseline capabilities cannot be silently deleted from manifest.json
+MANDATORY_CAPABILITY_IDS = {
+    "selection_60_yuan_threshold",
+    "selection_no_batch_double_count",
+    "listing_three_part_description",
+    "listing_no_competitor_claim_copy",
+    "weekly_label_b1_b4_formula",
+    "weekly_label_blank_protection",
+    "sp_ads_product_scoped_filtering",
+    "sp_ads_locale_currency_parsing",
+    "restock_row_order_invariance",
+    "restock_seasonal_and_missing_gate",
+}
 
 
 def _run_unittest_file(test_file: Path, target_root: Path) -> dict[str, Any]:
@@ -50,33 +63,43 @@ def check_workflow_manifest(target_root: Path) -> dict[str, Any]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     authorized = get_authorized_override_ids(target_root)
 
+    caps = manifest.get("capabilities", [])
+    present_ids = {c.get("capability_id") for c in caps}
     issues = []
-    for cap in manifest.get("capabilities", []):
+
+    missing_mandatory = sorted(MANDATORY_CAPABILITY_IDS - present_ids)
+    for mid in missing_mandatory:
+        issues.append(f"Mandatory capability {mid!r} deleted from manifest.json (archive with override_id instead)")
+
+    for cap in caps:
         if cap.get("status") == "archived":
             oid = cap.get("override_id")
             if not oid or oid not in authorized:
                 issues.append(f"Capability {cap.get('capability_id')} archived without trusted override_id")
             elif cap.get("capability_id") not in authorized[oid].get("repealed_capabilities", []):
                 issues.append(f"Override {oid} does not cover capability {cap.get('capability_id')}")
-    return {"ok": len(issues) == 0, "issues": issues, "capability_count": len(manifest.get("capabilities", []))}
+    return {"ok": len(issues) == 0, "issues": issues, "capability_count": len(caps)}
 
 
 def run_object_level_replay(target_root: Path) -> dict[str, Any]:
-    """Compare per-item tool outputs (not just totals!) against expected fixtures (R14)."""
+    """Compare per-item tool outputs against expected fixtures. Fails closed if mandatory fixtures are missing (P1-12/C30)."""
     issues = []
-    details = {}
+    details: dict[str, Any] = {"executed_replays": 0}
 
-    # 1. Restock replay
+    # 1. Restock replay (mandatory)
     restock_csv = target_root / "evals" / "fixtures" / "replay_restock_sample.csv"
     restock_exp = target_root / "evals" / "fixtures" / "replay_restock_expected.json"
     restock_tool = target_root / "tools" / "restock_calc.py"
-    if restock_csv.exists() and restock_exp.exists() and restock_tool.exists():
+    if not (restock_csv.exists() and restock_exp.exists() and restock_tool.exists()):
+        issues.append("missing_mandatory_replay_fixture:restock")
+    else:
         env = dict(os.environ)
         env["PYTHONPATH"] = str(target_root)
         proc = subprocess.run(
-            [sys.executable, str(restock_tool), "--input", str(restock_csv), "--no-boot-check"],
+            [sys.executable, str(restock_tool), "--input", str(restock_csv), "--no-boot-check", "--no-runtime"],
             cwd=str(target_root), env=env, capture_output=True, text=True,
         )
+        details["executed_replays"] += 1
         if proc.returncode != 0:
             issues.append(f"restock replay failed (rc={proc.returncode}): {proc.stdout} {proc.stderr}")
         else:
@@ -94,11 +117,13 @@ def run_object_level_replay(target_root: Path) -> dict[str, Any]:
                             issues.append(f"restock replay mismatch on {key}.{field}: actual={act_item.get(field)} expected={exp_item.get(field)}")
             details["restock_items_checked"] = len(actual_by_key)
 
-    # 2. SP search terms replay
+    # 2. SP search terms replay (mandatory)
     sp_csv = target_root / "evals" / "fixtures" / "replay_sp_terms_sample.csv"
     sp_exp = target_root / "evals" / "fixtures" / "replay_sp_terms_expected.json"
     sp_tool = target_root / "tools" / "sp_term_planner.py"
-    if sp_csv.exists() and sp_exp.exists() and sp_tool.exists():
+    if not (sp_csv.exists() and sp_exp.exists() and sp_tool.exists()):
+        issues.append("missing_mandatory_replay_fixture:sp_terms")
+    else:
         env = dict(os.environ)
         env["PYTHONPATH"] = str(target_root)
         proc = subprocess.run(
@@ -109,9 +134,11 @@ def run_object_level_replay(target_root: Path) -> dict[str, Any]:
                 "--margin-pct", "12.0",
                 "--exclude-tokens", "motorcycle",
                 "--no-boot-check",
+                "--no-runtime",
             ],
             cwd=str(target_root), env=env, capture_output=True, text=True,
         )
+        details["executed_replays"] += 1
         if proc.returncode != 0:
             issues.append(f"sp replay failed (rc={proc.returncode}): {proc.stdout} {proc.stderr}")
         else:
@@ -123,6 +150,9 @@ def run_object_level_replay(target_root: Path) -> dict[str, Any]:
                 if act_terms != exp_terms:
                     issues.append(f"sp replay mismatch in {bucket}: actual={act_terms} expected={exp_terms}")
             details["sp_buckets_checked"] = 3
+
+    if details["executed_replays"] < 2:
+        issues.append(f"insufficient_executed_replays:{details['executed_replays']}<2")
 
     return {"ok": len(issues) == 0, "issues": issues, "details": details}
 
@@ -160,7 +190,6 @@ def check_routing_integrity(target_root: Path) -> dict[str, Any]:
 
 
 def prepare_blind_rubric_packet(case_id: str, old_output: str, new_output: str, rubric: dict[str, Any]) -> dict[str, Any]:
-    """Anonymize and deterministically shuffle old vs new outputs for unbiased clean sub-session evaluation."""
     digest = int(hashlib.sha256(f"{case_id}:{old_output}:{new_output}".encode("utf-8")).hexdigest()[:8], 16)
     swap = (digest % 2) == 1
     return {
@@ -175,9 +204,16 @@ def prepare_blind_rubric_packet(case_id: str, old_output: str, new_output: str, 
 def run_all_gates(target_root: Path, run_safety: bool = True, run_workflows: bool = True, run_replay: bool = True, run_routing: bool = True) -> dict[str, Any]:
     report: dict[str, Any] = {"ok": True, "target_root": str(target_root), "gates": {}}
     if run_safety:
-        res = _run_unittest_file(target_root / "evals" / "safety" / "test_safety_invariants.py", target_root)
-        report["gates"]["safety"] = res
-        if not res["ok"]:
+        res_inv = _run_unittest_file(target_root / "evals" / "safety" / "test_safety_invariants.py", target_root)
+        ev_test = target_root / "evals" / "safety" / "test_evidence_pipeline.py"
+        if ev_test.exists():
+            res_ev = _run_unittest_file(ev_test, target_root)
+            s_ok = res_inv["ok"] and res_ev["ok"]
+            report["gates"]["safety"] = {"ok": s_ok, "invariants": res_inv, "evidence_pipeline": res_ev}
+        else:
+            s_ok = res_inv["ok"]
+            report["gates"]["safety"] = res_inv
+        if not s_ok:
             report["ok"] = False
     if run_workflows:
         mres = check_workflow_manifest(target_root)

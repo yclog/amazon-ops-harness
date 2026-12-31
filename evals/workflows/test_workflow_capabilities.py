@@ -34,17 +34,17 @@ class TestWorkflowCapabilities(unittest.TestCase):
     def test_b04_html_validator_strict_exit_codes(self):
         validator = str(TARGET_ROOT / "tools" / "html_validator.py")
         # 1-char description fails with rc=1
-        p1 = subprocess.run([sys.executable, validator, "--no-boot-check", "--desc-text", "X"], capture_output=True, text=True)
+        p1 = subprocess.run([sys.executable, validator, "--no-boot-check", "--no-runtime", "--desc-text", "X"], capture_output=True, text=True)
         self.assertEqual(p1.returncode, 1)
         # Empty section bodies fail with rc=1
-        p2 = subprocess.run([sys.executable, validator, "--no-boot-check", "--desc-text", "How to Use\nImportant Notes\n"], capture_output=True, text=True)
+        p2 = subprocess.run([sys.executable, validator, "--no-boot-check", "--no-runtime", "--desc-text", "How to Use\nImportant Notes\n"], capture_output=True, text=True)
         self.assertEqual(p2.returncode, 1)
         # Over 249 UTF-8 bytes fails with rc=1
-        p3 = subprocess.run([sys.executable, validator, "--no-boot-check", "--search-terms", "中" * 90], capture_output=True, text=True)
+        p3 = subprocess.run([sys.executable, validator, "--no-boot-check", "--no-runtime", "--search-terms", "中" * 90], capture_output=True, text=True)
         self.assertEqual(p3.returncode, 1)
         # Valid 3-part passes with rc=0
         good = "Length: 2m\nHow to Use\nPlug into socket.\nImportant Notes\nVerify polarity before connecting."
-        p4 = subprocess.run([sys.executable, validator, "--no-boot-check", "--desc-text", good, "--search-terms", "charger lead cord"], capture_output=True, text=True)
+        p4 = subprocess.run([sys.executable, validator, "--no-boot-check", "--no-runtime", "--desc-text", good, "--search-terms", "charger lead cord"], capture_output=True, text=True)
         self.assertEqual(p4.returncode, 0, p4.stdout + p4.stderr)
 
     def test_b06_b07_weekly_labeler_precision_and_blank_guard(self):
@@ -65,6 +65,17 @@ class TestWorkflowCapabilities(unittest.TestCase):
         self.assertEqual(by_asin["A5"]["new_label"], "铺货-B1")  # exact 20% with >=5 sales -> B1
         self.assertEqual(by_asin["A6"]["new_label"], "铺货-B1")  # >10% with >20 sales -> B1
 
+        # P1-09: German comma decimal '10,0%' MUST equal 0.10 (B2), NOT 100% (B1)!
+        de_rows = [
+            {"store": "S1", "site": "DE", "asin": "D1", "orig_label": "铺货-B2", "sales_7d": 5, "margin_7d": "10.0%"},
+            {"store": "S1", "site": "DE", "asin": "D2", "orig_label": "铺货-B2", "sales_7d": 5, "margin_7d": "10,0%"},
+        ]
+        de_res = {x["asin"]: x for x in label_tables(de_rows)["items"]}
+        self.assertAlmostEqual(de_res["D1"]["margin_7d_ratio"], 0.10, places=6)
+        self.assertAlmostEqual(de_res["D2"]["margin_7d_ratio"], 0.10, places=6)
+        self.assertEqual(de_res["D1"]["new_label"], "铺货-B2")
+        self.assertEqual(de_res["D2"]["new_label"], "铺货-B2")
+
     def test_b08_b09_b10_sp_term_planner_locale_and_product_scope(self):
         # B10: EU comma decimals parsed accurately (never 100x!)
         v1, c1 = parse_locale_money("€1,23")
@@ -80,7 +91,7 @@ class TestWorkflowCapabilities(unittest.TestCase):
             mix = t / "mix.csv"
             mix.write_text("客户搜索词,点击,花费,广告销售额,广告订单\ncar obd,5,£2.00,€20.00,1\n", encoding="utf-8")
             pmix = subprocess.run(
-                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--terms", str(mix), "--sku-prefix", "T"],
+                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--no-runtime", "--terms", str(mix), "--sku-prefix", "T"],
                 capture_output=True, text=True,
             )
             self.assertEqual(pmix.returncode, 2)
@@ -89,7 +100,7 @@ class TestWorkflowCapabilities(unittest.TestCase):
             no_ord = t / "no_orders.csv"
             no_ord.write_text("keyword,客户搜索词,点击,花费,广告销售额\nobd broad,car diagnostic tool,12,£4.00,£20.00\nobd broad,dead click term,3,£4.00,£0.00\n", encoding="utf-8")
             pno = subprocess.run(
-                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--terms", str(no_ord), "--sku-prefix", "T"],
+                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--no-runtime", "--terms", str(no_ord), "--sku-prefix", "T"],
                 capture_output=True, text=True,
             )
             self.assertEqual(pno.returncode, 0, pno.stdout + pno.stderr)
@@ -103,12 +114,12 @@ class TestWorkflowCapabilities(unittest.TestCase):
             sp_csv = t / "obd.csv"
             sp_csv.write_text("客户搜索词,点击,花费,广告销售额,广告订单\nmotorcycle obd scanner,4,£1.50,£30.00,1\ncar diagnostic scanner,4,£1.50,£30.00,1\n", encoding="utf-8")
             p_car = subprocess.run(
-                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check",
+                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--no-runtime",
                  "--terms", str(sp_csv), "--product-id", "uk_B0H6J67Z82", "--memory-root", str(TARGET_ROOT), "--sku-prefix", "CAR"],
                 capture_output=True, text=True,
             )
             p_moto = subprocess.run(
-                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check",
+                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--no-runtime",
                  "--terms", str(sp_csv), "--product-id", "uk_moto_diag_sample", "--memory-root", str(TARGET_ROOT), "--sku-prefix", "MOTO"],
                 capture_output=True, text=True,
             )
@@ -124,7 +135,7 @@ class TestWorkflowCapabilities(unittest.TestCase):
             both = Path(tmp2) / "both.csv"
             both.write_text("客户搜索词,点击,花费,销售额,广告销售额,订单,广告订单\ncar obd,12,£3.00,£100.00,£20.00,9,2\n", encoding="utf-8")
             pb = subprocess.run(
-                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--terms", str(both), "--sku-prefix", "T"],
+                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--no-runtime", "--terms", str(both), "--sku-prefix", "T"],
                 capture_output=True, text=True,
             )
             self.assertEqual(pb.returncode, 0, pb.stdout + pb.stderr)
@@ -133,6 +144,20 @@ class TestWorkflowCapabilities(unittest.TestCase):
             self.assertEqual(rec["orders"], 2)
         # €1,234 is a thousands separator, never 1.234
         self.assertEqual(parse_locale_money("€1,234"), (1234.0, "EUR"))
+
+        # P1-10: Merging partial None orders with 0 orders routes to pending_review_terms
+        with tempfile.TemporaryDirectory() as tmp3:
+            part = Path(tmp3) / "part.csv"
+            part.write_text("客户搜索词,点击,花费,广告销售额,广告订单\ncar obd,4,£1.00,£0.00,\ncar obd,6,£1.50,£0.00,0\n", encoding="utf-8")
+            pp = subprocess.run(
+                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--no-runtime", "--terms", str(part), "--site", "UK", "--sku-prefix", "T"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(pp.returncode, 0, pp.stdout + pp.stderr)
+            dpp = json.loads(pp.stdout)
+            self.assertEqual(len(dpp["pending_review_terms"]), 1)
+            self.assertIn("orders_partially_unknown", dpp["pending_review_terms"][0]["alerts"])
+            self.assertTrue(dpp["decision_batch_id"].startswith("dec_"))
 
     def test_b11_b12_b13_restock_invariance_missing_and_seasonal(self):
         # B12: Row order invariance across UK & DE for same ASIN
@@ -184,6 +209,27 @@ class TestWorkflowCapabilities(unittest.TestCase):
             dj.write_text(json.dumps([{"store": "S", "site": "UK", "asin": "D", "weekly_sales": 1, "available": 1}] * 2), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_restock_rows(dj)
+
+            # P0-08: Missing weekly_sales on a companion row MUST trigger human gate (never silently ignored!)
+            miss_grp = t / "miss_grp.csv"
+            miss_grp.write_text("ASIN,周销,可用库存,FBA可售\nA,10,0,0\nA,,0,0\n", encoding="utf-8")
+            rmg = calculate_restock(load_restock_rows(miss_grp))
+            self.assertEqual(rmg["total_eligible_qty"], 0)
+            self.assertTrue(rmg["items"][0]["needs_human_gate"])
+            self.assertIn("missing_weekly_sales_in_group", rmg["items"][0]["gate_reasons"])
+
+            # P0-08: Conflicting FBA可售 (0 vs 5) MUST be order-invariant!
+            c1 = t / "c1.csv"
+            c2 = t / "c2.csv"
+            c1.write_text("ASIN,周销,可用库存,FBA可售\nA,10,0,0\nA,10,0,5\n", encoding="utf-8")
+            c2.write_text("ASIN,周销,可用库存,FBA可售\nA,10,0,5\nA,10,0,0\n", encoding="utf-8")
+            rc1 = calculate_restock(load_restock_rows(c1))
+            rc2 = calculate_restock(load_restock_rows(c2))
+            self.assertEqual(rc1["total_eligible_qty"], 0)
+            self.assertEqual(rc2["total_eligible_qty"], 0)
+            self.assertTrue(rc1["items"][0]["needs_human_gate"])
+            self.assertTrue(rc2["items"][0]["needs_human_gate"])
+            self.assertEqual(rc1["total_review_required_qty"], rc2["total_review_required_qty"])
 
     def test_r07_r08_r09_workflow_override_and_dc7909_cleanliness(self):
         # R09: Pre-launch DC7909 identity must NOT embed procedural "三段式" instructions

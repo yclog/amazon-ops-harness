@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble clean, scoped runtime context from kernel/memory_store before executing any task."""
+"""Fast cold-start context pack: reads verified local DB only (never scans disk/sessions at boot)."""
 
 import argparse
 import json
@@ -16,11 +16,12 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Assemble scoped runtime context pack (v1.0).")
+    parser = argparse.ArgumentParser(description="Assemble scoped runtime context pack (v1.1).")
     parser.add_argument("--root", default=str(DEFAULT_ROOT))
     parser.add_argument("--namespace", default=None)
     parser.add_argument("--product-id", default=None)
     parser.add_argument("--site", default=None)
+    parser.add_argument("--stage", default=None)
     parser.add_argument("--as-of", default=None)
     parser.add_argument("--include-pending", action="store_true")
     parser.add_argument("--skip-integrity", action="store_true")
@@ -39,9 +40,32 @@ def main():
         namespace=args.namespace,
         entity_id=args.product_id,
         site=args.site,
+        stage=args.stage,
         as_of_date=args.as_of,
         include_pending=args.include_pending,
     )
+
+    # Strict fast-loop context budget (Section 7.3):
+    # - max 2 confirmed positive exemplars
+    # - max 1 confirmed anti-example
+    # - relevant active rejections
+    # - relevant pending decisions ONLY when matching entity_id or workflow
+    # - ZERO raw dialogues, ZERO unconfirmed corrections!
+    ex_all = store.query_exemplars(
+        workflow_id=args.namespace,
+        confirmed_only=True,
+        site=args.site,
+        as_of_date=args.as_of,
+    ) if args.namespace else []
+    ctx["confirmed_positive_exemplars"] = [e for e in ex_all if e["kind"] == "golden_positive"][:2]
+    ctx["confirmed_anti_examples"] = [e for e in ex_all if e["kind"] == "anti_example"][:1]
+    ctx["active_rejections"] = [e for e in ex_all if e["kind"] == "rejected_candidate"][:5]
+
+    if args.product_id or args.namespace:
+        decs = store.query_decisions(workflow_id=args.namespace, entity_id=args.product_id)
+        ctx["pending_decisions"] = [d for d in decs if d["outcome_status"] == "pending"][:5]
+    else:
+        ctx["pending_decisions"] = []
 
     oq_path = root / "memory" / "open_questions.md"
     open_q_count = 0
@@ -51,6 +75,7 @@ def main():
     pack = {
         "integrity_ok": True if integrity is None else integrity["ok"],
         "impl_version": None if integrity is None else integrity["impl_version"],
+        "build_id": None if integrity is None else integrity.get("build_id"),
         "policy_version": None if integrity is None else integrity["policy_version"],
         "open_questions_remaining": open_q_count,
         "context": ctx,

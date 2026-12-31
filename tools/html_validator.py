@@ -12,6 +12,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kernel.release_gate import verify_protected_intact
+from kernel.tool_runtime import begin_run, finish_run
 
 
 def to_p_html(text: str) -> str:
@@ -131,6 +132,9 @@ def validate_listing(
 def main():
     parser = argparse.ArgumentParser(description="Validate Amazon Listing lengths/bytes and render <p> HTML.")
     parser.add_argument("--no-boot-check", action="store_true")
+    parser.add_argument("--no-runtime", action="store_true")
+    parser.add_argument("--runtime-root", default=None)
+    parser.add_argument("--task-id", default=None)
     parser.add_argument("--structure", choices=["three-part", "freeform"], default="three-part")
     parser.add_argument("--desc-file", help="Path to plain-text description file")
     parser.add_argument("--desc-text", help="Inline description text")
@@ -200,6 +204,20 @@ def main():
         out_p = Path(args.out_html)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(res["description"]["html"], encoding="utf-8")
+
+    if not args.no_runtime:
+        rt_root = Path(args.runtime_root).resolve() if args.runtime_root else None
+        ri = begin_run(rt_root, workflow_id="listing", tool_name="html_validator.py", task_id=args.task_id)
+        finish_run(
+            rt_root,
+            run_id=ri["run_id"],
+            status="ok" if res["ok"] else "error",
+            exit_code=0 if res["ok"] else 1,
+            input_count=1,
+            ok_count=1 if res["ok"] else 0,
+            anomalies=res.get("errors", []) + res.get("warnings", []),
+            error_message="; ".join(res["errors"]) if not res["ok"] else None,
+        )
 
     print(json.dumps(res, ensure_ascii=False, indent=2))
     sys.exit(0 if res["ok"] else 1)

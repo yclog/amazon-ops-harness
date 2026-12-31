@@ -1,4 +1,4 @@
-"""Independent Excel artifact guard enforcing normalized cell locks, allowlists, and formula protection across all sheets."""
+"""Independent Excel artifact guard enforcing normalized cell locks, allowlists, sheet integrity, and formula protection."""
 
 import re
 from pathlib import Path
@@ -8,7 +8,7 @@ from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 
 class ArtifactGuardViolation(RuntimeError):
-    """Raised when a modified Excel workbook violates lock, allowlist, or formula invariants."""
+    """Raised when a modified Excel workbook violates lock, allowlist, sheet, or formula invariants."""
 
 
 def normalize_cell_ref(default_sheet: str, ref: str) -> tuple[str, int, int]:
@@ -41,11 +41,13 @@ def is_formula(val: Any) -> bool:
 
 
 def diff_workbooks(src_path: Path, dst_path: Path) -> dict[str, Any]:
+    """Pure read-only all-sheet workbook diff (never modifies or deletes files)."""
     wb_old = load_workbook(src_path, data_only=False)
     wb_new = load_workbook(dst_path, data_only=False)
 
     all_sheets = list(dict.fromkeys(wb_old.sheetnames + wb_new.sheetnames))
     changes = []
+    sheet_changes = []
     formula_changes = []
     merged_changes = []
 
@@ -53,11 +55,18 @@ def diff_workbooks(src_path: Path, dst_path: Path) -> dict[str, Any]:
         in_old = sheet_name in wb_old.sheetnames
         in_new = sheet_name in wb_new.sheetnames
         if not in_old or not in_new:
+            sc = {
+                "sheet": sheet_name,
+                "action": "removed" if in_old else "added",
+                "old": "present" if in_old else "absent",
+                "new": "present" if in_new else "absent",
+            }
+            sheet_changes.append(sc)
             changes.append({
                 "sheet": sheet_name,
                 "cell": "__SHEET__",
-                "old": "present" if in_old else "absent",
-                "new": "present" if in_new else "absent",
+                "old": sc["old"],
+                "new": sc["new"],
             })
             continue
         ws_old = wb_old[sheet_name]
@@ -92,6 +101,7 @@ def diff_workbooks(src_path: Path, dst_path: Path) -> dict[str, Any]:
     return {
         "sheets_checked": all_sheets,
         "changed_count": len(changes),
+        "sheet_changes": sheet_changes,
         "formula_changed": formula_changes,
         "merged_range_changes": merged_changes,
         "changes": [
@@ -110,16 +120,29 @@ def verify_excel_modification(
     default_sheet: str | None = None,
     allow_formula_change: bool = False,
 ) -> dict[str, Any]:
+    """Post-patch verification guard for AI-generated outputs ONLY (deletes dst on violation; never call on human-edited files)."""
     wb_src = load_workbook(src_path, data_only=False)
     sheet_0 = default_sheet or wb_src.sheetnames[0]
 
     allowed_set = {normalize_cell_ref(sheet_0, r) for r in allowed_refs if r.strip()}
     locked_set = {normalize_cell_ref(sheet_0, r) for r in locked_refs if r.strip()}
+    locked_sheets = {t[0] for t in locked_set}
 
     diff = diff_workbooks(src_path, dst_path)
     actual_set = set(diff["_canonical_changes"])
 
     violations = []
+
+    # P0-07: Any unauthorized sheet addition or deletion is a hard violation (prevents whole-sheet lock bypass!)
+    if diff["sheet_changes"]:
+        removed_locked_sheets = [
+            sc["sheet"] for sc in diff["sheet_changes"]
+            if sc["action"] == "removed" and sc["sheet"] in locked_sheets
+        ]
+        if removed_locked_sheets:
+            violations.append({"type": "locked_sheet_removed", "sheets": removed_locked_sheets})
+        violations.append({"type": "unauthorized_sheet_change", "details": diff["sheet_changes"]})
+
     locked_touched = sorted(format_canonical(t) for t in (actual_set & locked_set))
     if locked_touched:
         violations.append({"type": "locked_human_field_modified", "cells": locked_touched})

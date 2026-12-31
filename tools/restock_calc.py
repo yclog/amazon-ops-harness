@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hardened restock calculator: no silent zero-fill, duplicate-header rejection, site-scoped & order-invariant."""
+"""Hardened restock calculator: no silent zero-fill, order-invariant multi-row conflict checks & runtime capture."""
 
 import argparse
 import csv
@@ -10,7 +10,9 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from collectors.dirty_sample import build_minimal_slice
 from kernel.release_gate import verify_protected_intact
+from kernel.tool_runtime import begin_run, finish_run
 
 COL_ALIASES = {
     "store": ["store", "店铺"],
@@ -28,6 +30,7 @@ COL_ALIASES = {
     "is_seasonal": ["is_seasonal", "季节品"],
 }
 
+INV_COMP_KEYS = ("fbm_sellable", "fba_sellable", "pending_transfer", "reserved", "inbound")
 SEASONAL_KEYWORDS = ("节日", "季节", "圣诞", "万圣", "seasonal", "holiday", "christmas")
 TRUE_TOKENS = {"true", "1", "yes", "y", "是", "对"}
 FALSE_TOKENS = {"false", "0", "no", "n", "否", "不是", ""}
@@ -72,7 +75,28 @@ def map_headers_strict(headers: list[str]) -> dict[str, int]:
     return mapping
 
 
-def load_rows(path: Path, sheet: str | None = None) -> list[dict]:
+def _load_table_raw(path: Path, sheet: str | None = None) -> tuple[list[str], list, list]:
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            reader = list(csv.reader(f))
+            if not reader:
+                return [], [], []
+            return [str(c or "").strip() for c in reader[0]], reader[1:], reader[1:]
+    elif suffix in {".xlsx", ".xlsm"}:
+        from openpyxl import load_workbook
+        wb_val = load_workbook(path, data_only=True)
+        wb_fml = load_workbook(path, data_only=False)
+        sname = sheet or wb_val.sheetnames[0]
+        all_val = list(wb_val[sname].iter_rows(values_only=True))
+        all_fml = list(wb_fml[sname].iter_rows(values_only=True))
+        if not all_val:
+            return [], [], []
+        return [str(c or "").strip() for c in all_val[0]], all_val[1:], all_fml[1:]
+    raise ValueError(f"Unsupported input format: {suffix}")
+
+
+def load_rows(path: Path, sheet: str | None = None, *, _capture_meta: dict | None = None) -> list[dict]:
     suffix = path.suffix.lower()
     if suffix == ".json":
         raw_items = json.loads(path.read_text(encoding="utf-8"))
@@ -84,37 +108,20 @@ def load_rows(path: Path, sheet: str | None = None) -> list[dict]:
             seen_keys.add(k)
         return raw_items
 
-    raw_rows = []
-    formula_rows = []
-    headers = []
-    if suffix == ".csv":
-        with path.open(encoding="utf-8-sig", newline="") as f:
-            reader = list(csv.reader(f))
-            if not reader:
-                return []
-            headers = reader[0]
-            raw_rows = reader[1:]
-            formula_rows = reader[1:]
-    elif suffix in {".xlsx", ".xlsm"}:
-        from openpyxl import load_workbook
-        wb_val = load_workbook(path, data_only=True)
-        wb_fml = load_workbook(path, data_only=False)
-        sname = sheet or wb_val.sheetnames[0]
-        all_val = list(wb_val[sname].iter_rows(values_only=True))
-        all_fml = list(wb_fml[sname].iter_rows(values_only=True))
-        if not all_val:
-            return []
-        headers = [str(c or "").strip() for c in all_val[0]]
-        raw_rows = all_val[1:]
-        formula_rows = all_fml[1:]
-    else:
-        raise ValueError(f"Unsupported input format: {suffix}")
+    headers, raw_rows, formula_rows = _load_table_raw(path, sheet=sheet)
+    if _capture_meta is not None:
+        _capture_meta["headers"] = headers
+        _capture_meta["raw_rows"] = raw_rows
+    if not headers:
+        return []
 
     col_map = map_headers_strict(headers)
     if "asin" not in col_map:
         raise ValueError(f"Missing ASIN column in headers: {headers}")
+    if _capture_meta is not None:
+        _capture_meta["key_col_indices"] = [col_map[k] for k in ("store", "site", "asin") if k in col_map]
 
-    # Aggregate deterministically by (store, site, asin)
+    # Aggregate deterministically by (store, site, asin) — order-invariant across ALL columns (P0-08 / B12)
     grouped: dict[tuple[str, str, str], dict] = {}
     for row_idx, row in enumerate(raw_rows):
         if not row or col_map["asin"] >= len(row):
@@ -158,6 +165,12 @@ def load_rows(path: Path, sheet: str | None = None) -> list[dict]:
                 comps[comp] = cv
 
         if key not in grouped:
+            comp_seen: dict[str, set] = {}
+            comp_seen["available"] = {avail}
+            if "pending_transfer" in col_map:
+                comp_seen["pending_transfer"] = {transfer}
+            for comp, cv in comps.items():
+                comp_seen[comp] = {cv}
             grouped[key] = {
                 "store": store,
                 "site": site,
@@ -169,25 +182,47 @@ def load_rows(path: Path, sheet: str | None = None) -> list[dict]:
                 "is_seasonal": seasonal_flag,
                 "uncached_formula": bool(w_uncached or a_uncached),
                 "inventory_conflict": False,
+                "_missing_weekly_sales_in_group": ("weekly_sales" in col_map and wsales is None),
+                "_comp_seen": comp_seen,
+                "_row_indices": [row_idx],
                 "_has_prev_col": "prev_weekly_sales" in col_map,
                 "_has_avail_col": "available" in col_map,
                 **comps,
             }
         else:
             item = grouped[key]
+            item["_row_indices"].append(row_idx)
+            # P0-08: NEVER ignore missing weekly_sales on a companion row of the same group!
+            if "weekly_sales" in col_map and wsales is None:
+                item["_missing_weekly_sales_in_group"] = True
             if wsales is not None:
                 item["weekly_sales"] = (item["weekly_sales"] or 0.0) + wsales
             if psales is not None:
                 item["prev_weekly_sales"] = (item["prev_weekly_sales"] or 0.0) + psales
-            if item["available"] != avail:
+            # P0-08: Check ALL inventory columns deterministically regardless of row order!
+            item["_comp_seen"]["available"].add(avail)
+            if "pending_transfer" in col_map:
+                item["_comp_seen"].setdefault("pending_transfer", set()).add(transfer)
+            for comp, cv in comps.items():
+                item["_comp_seen"].setdefault(comp, set()).add(cv)
+            if any(len(vals) > 1 for vals in item["_comp_seen"].values()):
                 item["inventory_conflict"] = True
             if w_uncached or a_uncached:
                 item["uncached_formula"] = True
             if seasonal_flag:
                 item["is_seasonal"] = True
 
-    # Sort keys for guaranteed row-order invariance (B12)
-    return [grouped[k] for k in sorted(grouped.keys())]
+    out = []
+    for k in sorted(grouped.keys()):
+        it = grouped[k]
+        # Clean helper fields only after transferring conflict metadata
+        missing_grp = bool(it.pop("_missing_weekly_sales_in_group", False))
+        row_idxs = it.pop("_row_indices", [])
+        it.pop("_comp_seen", None)
+        it["missing_weekly_sales_in_group"] = missing_grp
+        it["_row_indices"] = row_idxs
+        out.append(it)
+    return out
 
 
 def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
@@ -198,7 +233,6 @@ def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
     total_raw_gap = 0
     total_if_double_deducted = 0
 
-    # Sort deterministically by (store, site, asin)
     ordered_rows = sorted(
         rows,
         key=lambda r: (str(r.get("store", "DEFAULT")), str(r.get("site", "DEFAULT")).upper(), str(r.get("asin", ""))),
@@ -215,6 +249,7 @@ def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
         is_seasonal = parse_bool_strict(row.get("is_seasonal", False))
         uncached_formula = bool(row.get("uncached_formula", False))
         inv_conflict = bool(row.get("inventory_conflict", False))
+        missing_ws_grp = bool(row.get("missing_weekly_sales_in_group", False))
 
         reasons: list[str] = []
         if uncached_formula:
@@ -225,8 +260,9 @@ def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
             reasons.append("missing_available_inventory")
         if weekly_sales is None:
             reasons.append("missing_weekly_sales")
+        if missing_ws_grp:
+            reasons.append("missing_weekly_sales_in_group")
 
-        # Component reconciliation (only when all component fields are present & numeric)
         comp_keys = ("fbm_sellable", "fba_sellable", "pending_transfer", "reserved", "inbound")
         if available is not None and any(k in row and k != "pending_transfer" for k in comp_keys):
             comp_vals = [float(row.get(k) or 0.0) for k in comp_keys if row.get(k) is not None]
@@ -305,8 +341,11 @@ def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Hardened restock calculator (v1.0).")
+    parser = argparse.ArgumentParser(description="Hardened restock calculator (v1.1).")
     parser.add_argument("--no-boot-check", action="store_true")
+    parser.add_argument("--no-runtime", action="store_true")
+    parser.add_argument("--runtime-root", default=None)
+    parser.add_argument("--task-id", default=None)
     parser.add_argument("--input", required=True)
     parser.add_argument("--sheet", default=None)
     parser.add_argument("--weeks", type=float, default=8.0)
@@ -318,12 +357,68 @@ def main():
             print(json.dumps({"error": "protected_kernel_tampered", "issues": issues}, ensure_ascii=False))
             sys.exit(1)
 
+    in_path = Path(args.input)
+    rt_root = Path(args.runtime_root).resolve() if args.runtime_root else None
+    run_info = None
+    if not args.no_runtime:
+        run_info = begin_run(rt_root, workflow_id="restock", tool_name="restock_calc.py", task_id=args.task_id, input_path=in_path)
+
+    cap_meta: dict = {}
     try:
-        rows = load_rows(Path(args.input), sheet=args.sheet)
+        rows = load_rows(in_path, sheet=args.sheet, _capture_meta=cap_meta)
+        row_idx_map = {(r["store"], r["site"], r["asin"]): r.get("_row_indices", []) for r in rows}
         out = calculate_restock(rows, coverage_weeks=args.weeks)
     except Exception as exc:
+        if run_info:
+            mslice = None
+            if cap_meta.get("headers") and cap_meta.get("raw_rows"):
+                mslice = build_minimal_slice(cap_meta["headers"], cap_meta["raw_rows"], [0], cap_meta.get("key_col_indices"))
+            finish_run(
+                rt_root,
+                run_id=run_info["run_id"],
+                status="error",
+                exit_code=2,
+                error_message=str(exc),
+                minimal_slice=mslice,
+            )
         print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
         sys.exit(2)
+
+    if run_info:
+        anomalies = []
+        offending_row_indices: list[int] = []
+        ok_cnt = 0
+        rev_cnt = 0
+        for it in out["items"]:
+            if it["needs_human_gate"]:
+                rev_cnt += 1
+                for rsn in it["gate_reasons"]:
+                    if rsn not in anomalies:
+                        anomalies.append(rsn)
+                offending_row_indices.extend(row_idx_map.get((it["store"], it["site"], it["asin"]), []))
+            else:
+                ok_cnt += 1
+        mslice = None
+        if anomalies and cap_meta.get("headers") and cap_meta.get("raw_rows"):
+            mslice = build_minimal_slice(
+                cap_meta["headers"],
+                cap_meta["raw_rows"],
+                offending_row_indices,
+                cap_meta.get("key_col_indices"),
+            )
+        finish_run(
+            rt_root,
+            run_id=run_info["run_id"],
+            status="ok",
+            exit_code=0,
+            input_count=len(out["items"]),
+            ok_count=ok_cnt,
+            review_count=rev_cnt,
+            anomalies=anomalies,
+            minimal_slice=mslice,
+        )
+        out["task_id"] = run_info["task_id"]
+        out["run_id"] = run_info["run_id"]
 
     print(json.dumps(out, ensure_ascii=False, indent=2))
 

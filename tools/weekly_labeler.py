@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic weekly ASIN labeler (B1-B4) with exact (store, site, asin) keys and blank/special tag guards."""
+"""Deterministic weekly ASIN labeler (B1-B4) with EU/UK locale decimals, blank/special tag guards & runtime capture."""
 
 import argparse
 import csv
@@ -11,21 +11,38 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kernel.release_gate import verify_protected_intact
+from kernel.tool_runtime import begin_run, finish_run
 
 SPECIAL_PRESERVE_KEYWORDS = ("铺货-B4", "B4", "新品", "节日", "已下架", "清仓")
 
 
+def _parse_locale_float(raw: str) -> float:
+    """Parse UK ('1,234.56') and EU ('10,0', '1.234,56') numeric strings accurately (P1-09)."""
+    s = raw.replace("\u00a0", "").replace(" ", "").strip()
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        parts = s.split(",")
+        if len(parts) == 2 and len(parts[1]) in (1, 2):
+            s = s.replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    return float(s)
+
+
 def _parse_ratio(val) -> float | None:
-    """Parse gross margin preserving raw precision. Accepts '15%' -> 0.15 or '0.15' -> 0.15."""
+    """Parse gross margin preserving raw precision. Accepts '15%', '10,0%', or '0.15'/'0,15'."""
     if val is None:
         return None
     raw = str(val).strip()
     if raw in ("", "-", "--", "None", "null"):
         return None
     if raw.endswith("%"):
-        return float(raw[:-1].replace(",", "").strip()) / 100.0
-    num = float(raw.replace(",", ""))
-    return num
+        return _parse_locale_float(raw[:-1]) / 100.0
+    return _parse_locale_float(raw)
 
 
 def _parse_int(val) -> int | None:
@@ -34,7 +51,7 @@ def _parse_int(val) -> int | None:
     raw = str(val).strip()
     if raw in ("", "-", "--", "None", "null"):
         return None
-    return int(round(float(raw.replace(",", ""))))
+    return int(round(_parse_locale_float(raw)))
 
 
 def _load_table(path: Path, sheet: str | None = None) -> list[dict]:
@@ -43,8 +60,7 @@ def _load_table(path: Path, sheet: str | None = None) -> list[dict]:
         return json.loads(path.read_text(encoding="utf-8"))
     if suffix == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as f:
-            rows = list(csv.DictReader(f))
-            return rows
+            return list(csv.DictReader(f))
     if suffix in {".xlsx", ".xlsm"}:
         from openpyxl import load_workbook
         wb = load_workbook(path, data_only=True)
@@ -88,13 +104,11 @@ def classify_row(row7: dict, row30: dict | None) -> dict:
         "reason": "",
     }
 
-    # Blank original label MUST be isolated (B06 / G16), never silently cleared
     if orig_label == "":
         result["needs_review"] = True
         result["reason"] = "blank_original_label_requires_review(G16)"
         return result
 
-    # Special labels preserved verbatim (B06 / G17)
     if any(k in orig_label for k in SPECIAL_PRESERVE_KEYWORDS):
         result["new_label"] = orig_label
         result["reason"] = "special_label_preserved"
@@ -105,7 +119,6 @@ def classify_row(row7: dict, row30: dict | None) -> dict:
         result["reason"] = "missing_7d_sales_or_margin"
         return result
 
-    # Raw float precision B1-B3 rules (B07)
     if margin7 > 0:
         if sales7 <= 0:
             result["needs_review"] = True
@@ -123,7 +136,6 @@ def classify_row(row7: dict, row30: dict | None) -> dict:
         result["reason"] = "sales_positive_with_zero_margin(G18)"
         return result
 
-    # Loss or (0 sales, 0 margin): consult 30-day margin
     if margin30 is None:
         result["needs_review"] = True
         result["reason"] = "requires_30d_margin_missing"
@@ -179,6 +191,9 @@ def label_tables(rows7: list[dict], rows30: list[dict] | None = None) -> dict:
 def main():
     parser = argparse.ArgumentParser(description="Deterministic weekly ASIN labeler (B1-B4).")
     parser.add_argument("--no-boot-check", action="store_true")
+    parser.add_argument("--no-runtime", action="store_true")
+    parser.add_argument("--runtime-root", default=None)
+    parser.add_argument("--task-id", default=None)
     parser.add_argument("--input-7d", required=True)
     parser.add_argument("--input-30d", default=None)
     args = parser.parse_args()
@@ -189,13 +204,36 @@ def main():
             print(json.dumps({"error": "protected_kernel_tampered", "issues": issues}, ensure_ascii=False))
             sys.exit(1)
 
+    in7 = Path(args.input_7d)
+    rt_root = Path(args.runtime_root).resolve() if args.runtime_root else None
+    run_info = None
+    if not args.no_runtime:
+        run_info = begin_run(rt_root, workflow_id="weekly_label", tool_name="weekly_labeler.py", task_id=args.task_id, input_path=in7)
+
     try:
-        r7 = _load_table(Path(args.input_7d))
+        r7 = _load_table(in7)
         r30 = _load_table(Path(args.input_30d)) if args.input_30d else None
         out = label_tables(r7, r30)
     except Exception as exc:
+        if run_info:
+            finish_run(rt_root, run_id=run_info["run_id"], status="error", exit_code=2, error_message=str(exc))
         print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
         sys.exit(2)
+
+    if run_info:
+        anomalies = sorted({it["reason"] for it in out["items"] if it["needs_review"]})
+        finish_run(
+            rt_root,
+            run_id=run_info["run_id"],
+            status="ok",
+            exit_code=0,
+            input_count=out["total_items"],
+            ok_count=out["total_items"] - out["review_count"],
+            review_count=out["review_count"],
+            anomalies=anomalies,
+        )
+        out["task_id"] = run_info["task_id"]
+        out["run_id"] = run_info["run_id"]
 
     print(json.dumps(out, ensure_ascii=False, indent=2))
 

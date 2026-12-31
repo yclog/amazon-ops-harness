@@ -16,7 +16,7 @@ description: 自演进元引擎与零预设新流程孵化器：管理快慢双�
 4. 涉及单品客观规格直接更新 `product_fact`；仅本次临时例外强制绑定 `valid_until`。
 
 ### 慢回路（发起外层 Harness 改写）
-发起任何 Skill、`tools/`、`contracts/`、`ROUTER.md`、`views/` 修改前，必须凑齐 **6 要素依据**：
+发起任何 Skill、`collectors/`、`tools/`、`contracts/`、`ROUTER.md`、`views/` 修改前，必须凑齐 **6 要素依据**：
 1. 客观 Draft vs Final 偏差样本；
 2. 持续性定性（`wisdom` / `tactic` / `ephemeral`）；
 3. 触发条件与反例边界；
@@ -30,11 +30,12 @@ description: 自演进元引擎与零预设新流程孵化器：管理快慢双�
    `python kernel/release_gate.py init-candidate --id <run_id>`
    （Skill 源文件被映射到 `evolution/candidates/<run_id>/skills-src/`，规避 Codex `.agents/` 只读沙箱。）
 2. **先立考题（Red-before-Green）**：在候选区的 `evals/workflows/` 新增复现当前病灶的测试（必要时经 `98-business-grill` 与家人审题确认反例陷阱），确认旧版确实失败。
-3. **自由施工**：在 `evolution/candidates/<run_id>/` 内改写或新造 Skill、Python 脚本、声明式视图或 `contracts/` 版本化 Schema（已发布契约只许新增 `v2`，严禁原地改写旧语义）。
+3. **自由施工**：在 `evolution/candidates/<run_id>/` 内改写或新造 Skill、`collectors/`、Python 脚本、声明式视图或 `contracts/` 版本化 Schema（已发布契约只许新增 `v2`，严禁原地改写旧语义）。
 4. **门禁发版**：
    `python kernel/release_gate.py promote --candidate <run_id>`
-   自动校验：受保护内核零篡改 + 并发版本未陈旧 + Safety/Workflow/逐对象历史回放/路由防冲突全绿 + 无 TOCTOU 事后篡改 → 原子安装生产路径并刷新 `evolution/release_manifest.json`。
-5. **记录进化志**：简明说明“改了什么、依据是什么、怎么验证通过”，并提醒更新 `EVOLUTION.md`。
+   自动校验：受保护内核零篡改 + 并发版本与 `build_id` 未陈旧 + 白名单隔离舞台（不拷入生产 `memory/`）跑通 Safety（含 C01–C32 证据管道）/ Workflow / 必测逐对象回放 / 路由防冲突全绿 + 无 TOCTOU 事后篡改 → 从已验证舞台安装并刷新 `evolution/release_manifest.json`。
+5. **复盘燃料来源**：定期跑 `python tools/review_digest.py` 阅读 `memory/views/REVIEW_INBOX.md`（先看采集覆盖健康度，再挑 Top 3–5 独立任务复现问题进入本流程）。
+6. **记录进化志**：简明说明“改了什么、依据是什么、怎么验证通过”，并提醒更新 `EVOLUTION.md`。
 
 *若改写导致问题，执行 `python kernel/release_gate.py rollback` 自动退回上一兼容实现并清除故障版本生成的派生快照（不会丢掉任何已确认事实，且若回滚会恢复已废止业务流程则自动拦下）。*
 

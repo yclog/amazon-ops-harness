@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+uv.lock
 .DS_Store
 Thumbs.db
 ~$*.xlsx
@@ -8,8 +9,12 @@ inbox/*
 !inbox/README.md
 outputs/*
 !outputs/README.md
-memory/runtime/*.db*
+memory/runtime/*
+!memory/runtime/.gitkeep
+memory/views/*
+!memory/views/.gitkeep
+review-export/*
+evolution/.promote.lock
 evolution/candidates/*
 !evolution/candidates/README.md
 evolution/backups/*
-uv.lock
