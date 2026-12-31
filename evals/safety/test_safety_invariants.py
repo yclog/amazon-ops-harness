@@ -152,7 +152,21 @@ class TestSafetyInvariants(unittest.TestCase):
                 tier="ephemeral", namespace="sp_ads", entity_type="note",
                 entity_id="uk_B0H6J67Z82", valid_until="2026-12-01",
                 payload_raw={"note": "temp budget cap"}, actor_source="trusted_user",
+                user_quote="家人原话：这个月临时限一下预算",
             )
+            # R10: trusted_user write without verbatim user quote is refused
+            with self.assertRaises(ValueError):
+                store.record_fact(
+                    tier="ephemeral", namespace="sp_ads", entity_type="note",
+                    entity_id="uk_B0H6J67Z82", valid_until="2026-12-01",
+                    payload_raw={"note": "forged"}, actor_source="trusted_user",
+                )
+            # confirmed_by_event_id must be persisted on disk, not only in memory
+            ev_files = sorted((copy / "memory" / "events").glob("*fact_recorded.json"))
+            persisted = [json.loads(p.read_text(encoding="utf-8")) for p in ev_files]
+            mine = [e for e in persisted if e["payload"].get("payload", {}).get("note") == "temp budget cap"]
+            self.assertEqual(len(mine), 1)
+            self.assertEqual(mine[0]["payload"]["confirmed_by_event_id"], mine[0]["event_id"])
             q_expired = store.query_active(entity_id="uk_B0H6J67Z82", as_of_date="2026-12-31")
             self.assertEqual(len(q_expired["ephemeral"]), 0)
             q_valid = store.query_active(entity_id="uk_B0H6J67Z82", as_of_date="2026-11-30")
@@ -215,8 +229,7 @@ class TestSafetyInvariants(unittest.TestCase):
         self.assertEqual(check_unit_compatibility(s_old, s_unit, explicit_converter_fields={"weight"}), [])
 
     def test_s07_r01_r02_r03_r05_r20_b17_release_gate_and_rollback(self):
-        if os.environ.get("HARNESS_IN_PROMOTE_STAGE") == "1":
-            self.skipTest("Skip nested release_gate recursion while already inside promote stage")
+        in_stage = os.environ.get("HARNESS_IN_PROMOTE_STAGE") == "1"
         with tempfile.TemporaryDirectory() as tmp:
             copy = self._make_isolated_copy(Path(tmp))
 
@@ -236,6 +249,16 @@ class TestSafetyInvariants(unittest.TestCase):
             self.assertFalse(cmd_check_integrity(copy, heal=False)["ok"])
             rogue.unlink()
             self.assertTrue(cmd_check_integrity(copy, heal=False)["ok"])
+
+            # R02: tampered protected kernel blocks promotion outright
+            cmd_init_candidate(copy, "cand_tamper")
+            rogue.write_text("x = 1\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                cmd_promote(copy, "cand_tamper")
+            rogue.unlink()
+
+            if in_stage:
+                return  # nested promote recursion guard: remaining checks run in the top-level gate only
 
             # R05: Concurrent stale candidate promotion blocked
             cmd_init_candidate(copy, "cand_a")

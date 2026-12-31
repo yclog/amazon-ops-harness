@@ -21,8 +21,9 @@ SEARCH_TERM_PRIORITY = [
 ]
 CLICK_HEADERS = {"点击", "点击量", "Clicks", "clicks"}
 SPEND_HEADERS = {"花费", "广告花费", "支出", "Spend", "spend"}
-SALES_HEADERS = {"广告销售额", "销售额", "Sales", "sales"}
-ORDER_HEADERS = {"广告订单", "订单", "订单量", "Orders", "orders"}
+# Prioritized: attributed ad columns beat generic totals when a Lingxing export carries both.
+SALES_PRIORITY = ["广告销售额", "7天广告销售额", "Sales", "销售额"]
+ORDER_PRIORITY = ["广告订单", "广告订单量", "7天广告订单", "Orders", "订单量", "订单"]
 
 CURRENCY_SYMBOLS = {"£": "GBP", "€": "EUR", "$": "USD", "¥": "CNY"}
 
@@ -68,8 +69,6 @@ def parse_locale_money(val) -> tuple[float | None, str | None]:
         # Check if comma acts as decimal separator (e.g. 1,23 or 12,5) vs thousands (1,234)
         parts = raw.split(",")
         if len(parts) == 2 and len(parts[1]) in (1, 2):
-            raw = raw.replace(",", ".")
-        elif len(parts) == 2 and len(parts[1]) == 3 and currency == "EUR":
             raw = raw.replace(",", ".")
         else:
             raw = raw.replace(",", "")
@@ -131,8 +130,8 @@ def load_term_records(path: Path, sheet: str | None = None, allow_plain_txt: boo
 
     c_idx = find_unique_col(headers, CLICK_HEADERS)
     sp_idx = find_unique_col(headers, SPEND_HEADERS)
-    sa_idx = find_unique_col(headers, SALES_HEADERS)
-    o_idx = find_unique_col(headers, ORDER_HEADERS)
+    sa_idx = find_prioritized_col(headers, SALES_PRIORITY)
+    o_idx = find_prioritized_col(headers, ORDER_PRIORITY)
     has_metrics = any(x is not None for x in (c_idx, sp_idx, sa_idx, o_idx))
     has_orders_col = o_idx is not None
     currencies: set[str] = set()
@@ -296,14 +295,16 @@ def main():
                 "ad_group_name": f"{args.sku_prefix}-{match_type}-{group_num}",
                 "match_type": match_type,
                 "bidding_strategy": "FIXED_BIDS",
-                "daily_budget_gbp": args.budget,
+                "currency": sorted(currencies)[0] if len(currencies) == 1 else None,
+                "daily_budget": args.budget,
                 "top_of_search_modifier_pct": 0,
-                "default_bid_gbp": bid,
+                "default_bid": bid,
                 "keyword_count": len(batch),
                 "keywords": batch,
             })
         group_num += 1
 
+    currency_out = sorted(currencies)[0] if len(currencies) == 1 else None
     proposal = {
         "status": "draft_pending_human_approval",
         "asin": args.asin,

@@ -1,0 +1,5 @@
+{
+  "eligible_terms": ["car diagnostic scanner"],
+  "pending_review_terms": ["plug in obd fault reader", "vauxhall diagnostic tool"],
+  "excluded_terms": ["motorcycle obd scanner"]
+}

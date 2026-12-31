@@ -33,7 +33,7 @@ description: 自演进元引擎与零预设新流程孵化器：管理快慢双�
 3. **自由施工**：在 `evolution/candidates/<run_id>/` 内改写或新造 Skill、Python 脚本、声明式视图或 `contracts/` 版本化 Schema（已发布契约只许新增 `v2`，严禁原地改写旧语义）。
 4. **门禁发版**：
    `python kernel/release_gate.py promote --candidate <run_id>`
-   自动校验：受保护内核零篡改 + 并发版本未陈旧 + Safety/Workflow/逐对象历史回放/路由防冲突全绿 + 无 TOCTOU 事后篡改 → 原子安装生产路径并刷新 `release_manifest.json`。
+   自动校验：受保护内核零篡改 + 并发版本未陈旧 + Safety/Workflow/逐对象历史回放/路由防冲突全绿 + 无 TOCTOU 事后篡改 → 原子安装生产路径并刷新 `evolution/release_manifest.json`。
 5. **记录进化志**：简明说明“改了什么、依据是什么、怎么验证通过”，并提醒更新 `EVOLUTION.md`。
 
 *若改写导致问题，执行 `python kernel/release_gate.py rollback` 自动退回上一兼容实现并清除故障版本生成的派生快照（不会丢掉任何已确认事实，且若回滚会恢复已废止业务流程则自动拦下）。*

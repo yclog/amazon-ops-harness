@@ -11,3 +11,11 @@
   6. `kernel/memory_store.py`：基于只追加事件 + 可重建 SQLite，强制拒绝重复键 JSON、禁单品缺 ID 泄漏全局、未获人确认的策略禁入生效态。
   7. `kernel/release_gate.py` + `kernel/eval_runner.py`：候选隔离施工（`skills-src/` 避开 `.agents/` 只读沙箱）、TOCTOU 防篡改、并发陈旧候选拦截、政策版本兼容回滚保护、逐对象历史回放。
 - **扩大 `Grill` 引擎**：解开死板问数限制，覆盖零预设新流程、推翻旧流程、标杆考题审题、规则冲突溯源与历史 G01–G25 清零五大场景。
+
+## v1.0.1（2026-12-31 · 独立代码实现评审后的加固）
+- 同步脚本：自进化发版后，经完整性校验再一并提交可演化文件，并用 `--autostash` 拉取，避免脏工作区卡住 rebase。
+- 记忆：`confirmed_by_event_id` 现已真正写入磁盘事件；`record-fact` 命令行不再接受 `system_seed`，`trusted_user` 必须附家人原话 `--user-quote` 作为审计证据。
+- 发版：发版清单迁至 `evolution/release_manifest.json`（`kernel/` 发版零写入）；候选区删除的顶层文件会同步从生产删除；`test_s07` 在门禁内仍执行 R01/R02/R03，仅跳过嵌套递归部分。
+- 广告词：领星同时含“订单/广告订单”“销售额/广告销售额”时优先取广告归因列；`€1,234` 按千分位解析；广告组草案币种字段改为 `currency` + `daily_budget` / `default_bid`。
+- 备货：JSON 重复 `(store, site, asin)` 直接拒收；待调仓大于可用库存标 G24 待核。
+- 已知未处理：嵌套 Schema 递归校验、无商品 ID 查询时单品临时项过滤（P2，留待下版）。

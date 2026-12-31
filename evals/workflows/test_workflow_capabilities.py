@@ -119,6 +119,21 @@ class TestWorkflowCapabilities(unittest.TestCase):
             self.assertNotIn("motorcycle obd scanner", car_elig)
             self.assertIn("motorcycle obd scanner", moto_elig)
 
+        # Real Lingxing exports carry both total and attributed columns: attributed must win
+        with tempfile.TemporaryDirectory() as tmp2:
+            both = Path(tmp2) / "both.csv"
+            both.write_text("客户搜索词,点击,花费,销售额,广告销售额,订单,广告订单\ncar obd,12,£3.00,£100.00,£20.00,9,2\n", encoding="utf-8")
+            pb = subprocess.run(
+                [sys.executable, str(TARGET_ROOT / "tools" / "sp_term_planner.py"), "--no-boot-check", "--terms", str(both), "--sku-prefix", "T"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(pb.returncode, 0, pb.stdout + pb.stderr)
+            rec = (json.loads(pb.stdout)["eligible_terms"] + json.loads(pb.stdout)["pending_review_terms"])[0]
+            self.assertEqual(rec["sales"], 20.0)
+            self.assertEqual(rec["orders"], 2)
+        # €1,234 is a thousands separator, never 1.234
+        self.assertEqual(parse_locale_money("€1,234"), (1234.0, "EUR"))
+
     def test_b11_b12_b13_restock_invariance_missing_and_seasonal(self):
         # B12: Row order invariance across UK & DE for same ASIN
         rows_a = [
@@ -158,6 +173,17 @@ class TestWorkflowCapabilities(unittest.TestCase):
             rf = calculate_restock(load_restock_rows(fx))
             self.assertEqual(rf["total_eligible_qty"], 0)
             self.assertIn("uncached_excel_formula", rf["items"][0]["gate_reasons"])
+
+            # pending_transfer larger than available is flagged even with no component columns
+            pt = calculate_restock([{"store": "S", "site": "UK", "asin": "P", "weekly_sales": 5, "available": 10, "pending_transfer": 50}])
+            self.assertTrue(pt["items"][0]["needs_human_gate"])
+            self.assertIn("pending_transfer_exceeds_available(G24)", pt["items"][0]["gate_reasons"])
+
+            # JSON with duplicate keys is rejected instead of silently bypassing aggregation
+            dj = t / "dup.json"
+            dj.write_text(json.dumps([{"store": "S", "site": "UK", "asin": "D", "weekly_sales": 1, "available": 1}] * 2), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_restock_rows(dj)
 
     def test_r07_r08_r09_workflow_override_and_dc7909_cleanliness(self):
         # R09: Pre-launch DC7909 identity must NOT embed procedural "三段式" instructions

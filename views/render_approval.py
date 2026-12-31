@@ -18,8 +18,8 @@ def render_html(proposal: dict) -> str:
             rows_html.append(
                 f"<tr><td>{html.escape(camp['campaign_name'])}</td>"
                 f"<td>{html.escape(camp['match_type'])}</td>"
-                f"<td>{camp['default_bid_gbp']}</td>"
-                f"<td>{camp['daily_budget_gbp']}</td>"
+                f"<td>{camp.get('default_bid', camp.get('default_bid_gbp'))} {html.escape(str(camp.get('currency') or '币种待确认'))}</td>"
+                f"<td>{camp.get('daily_budget', camp.get('daily_budget_gbp'))} {html.escape(str(camp.get('currency') or '币种待确认'))}</td>"
                 f"<td>{kws}</td></tr>"
             )
         headers = "<th>活动名</th><th>匹配</th><th>出价</th><th>日预算</th><th>词列表</th>"

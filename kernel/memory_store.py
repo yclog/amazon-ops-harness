@@ -244,7 +244,10 @@ class MemoryStore:
         supersedes_id: str | None = None,
         release_id: str = "v1.0.0",
         status: str | None = None,
+        user_quote: str | None = None,
     ) -> dict[str, Any]:
+        if actor_source == "trusted_user" and not (user_quote and user_quote.strip()):
+            raise ValueError("trusted_user writes require the family member's verbatim quote (user_quote) as audit evidence")
         if tier not in VALID_TIERS:
             raise ValueError(f"Invalid tier {tier!r}; must be one of {sorted(VALID_TIERS)}")
         if actor_source not in VALID_ACTORS:
@@ -310,9 +313,13 @@ class MemoryStore:
                 "supersedes_id": supersedes_id,
                 "release_id": release_id,
             }
-            event = self._write_event_file("fact_recorded", actor_source, event_payload)
+            ts_, stamp_ = _now_parts()
+            pre_eid = f"evt_{stamp_}_{uuid.uuid4().hex[:8]}"
             if is_trusted_write and not event_payload["confirmed_by_event_id"]:
-                event_payload["confirmed_by_event_id"] = event["event_id"]
+                event_payload["confirmed_by_event_id"] = pre_eid
+            if user_quote:
+                event_payload["user_quote"] = user_quote
+            event = self._write_event_file("fact_recorded", actor_source, event_payload, event_id=pre_eid)
             self._apply_event_to_db(conn, event)
 
         self.render_views()
@@ -566,7 +573,8 @@ def main():
     p_rf.add_argument("--preconditions", default=None)
     p_rf.add_argument("--falsification", default=None)
     p_rf.add_argument("--valid-until", default=None)
-    p_rf.add_argument("--actor", default="agent_proposal", choices=sorted(VALID_ACTORS))
+    p_rf.add_argument("--actor", default="agent_proposal", choices=["agent_proposal", "tool_run", "trusted_user"])
+    p_rf.add_argument("--user-quote", default=None, help="Required with --actor trusted_user: family member's verbatim words confirming this fact")
     p_rf.add_argument("--confirmed-by", default=None)
     p_rf.add_argument("--supersedes", default=None)
     p_rf.add_argument("--release-id", default="v1.0.0")
@@ -621,6 +629,7 @@ def main():
                 falsification_condition=args.falsification,
                 valid_until=args.valid_until,
                 actor_source=args.actor,
+                user_quote=args.user_quote,
                 confirmed_by_event_id=args.confirmed_by,
                 supersedes_id=args.supersedes,
                 release_id=args.release_id,

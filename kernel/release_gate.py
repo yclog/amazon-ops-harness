@@ -22,7 +22,8 @@ from kernel.memory_store import MemoryStore
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 PROTECTED_PATHS = ["AGENTS.md", "KERNEL.md", "kernel", "evals/safety"]
 MUTABLE_PATHS = ["ROUTER.md", "EVOLUTION.md", ".agents/skills", "tools", "contracts", "views", "evals/workflows", "evals/fixtures"]
-MANIFEST_REL = "kernel/release_manifest.json"
+MANIFEST_REL = "evolution/release_manifest.json"
+LEGACY_MANIFEST_REL = "kernel/release_manifest.json"
 
 
 def _sha256_file(path: Path) -> str:
@@ -82,6 +83,17 @@ def _copy_entry(src: Path, dst: Path) -> None:
         shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 
+def _install_entry(src: Path, dst: Path) -> None:
+    """Install src over dst; if src is absent the candidate deleted it, so remove dst too."""
+    if src.exists():
+        _copy_entry(src, dst)
+    elif dst.exists():
+        if dst.is_dir():
+            shutil.rmtree(dst)
+        else:
+            dst.unlink()
+
+
 def _snapshot_release(root: Path, version: str, policy_version: int) -> Path:
     rel_dir = root / "evolution" / "releases" / version
     if rel_dir.exists():
@@ -130,6 +142,7 @@ def cmd_seal_initial(root: Path, version: str = "v1.0.0", policy_version: int = 
         "protected_hashes": protected_hashes,
         "mutable_hashes": mutable_hashes,
     }
+    (root / MANIFEST_REL).parent.mkdir(parents=True, exist_ok=True)
     (root / MANIFEST_REL).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     _snapshot_release(root, version, policy_version)
     return {"status": "sealed", "impl_version": version, "policy_version": policy_version, "protected_count": len(protected_hashes), "mutable_count": len(mutable_hashes)}
@@ -155,10 +168,7 @@ def cmd_check_integrity(root: Path, heal: bool = False) -> dict[str, Any]:
         rel_dir = root / "evolution" / "releases" / manifest["impl_version"]
         if rel_dir.exists():
             for rel in MUTABLE_PATHS:
-                src = rel_dir / rel
-                dst = root / rel
-                if src.exists():
-                    _copy_entry(src, dst)
+                _install_entry(rel_dir / rel, root / rel)
             healed = True
             actual_after = _collect_hashes(root, MUTABLE_PATHS)
             m_issues = [] if actual_after == expected_mut else ["heal_incomplete"]
@@ -226,9 +236,7 @@ def cmd_promote(root: Path, run_id: str, new_policy_version: int | None = None) 
         shutil.copytree(root, stage, ignore=shutil.ignore_patterns(".git", "evolution", "inbox", "outputs", "__pycache__", "*.pyc"))
         for rel in MUTABLE_PATHS:
             src_rel = "skills-src" if rel == ".agents/skills" else rel
-            src = cand_dir / src_rel
-            if src.exists():
-                _copy_entry(src, stage / rel)
+            _install_entry(cand_dir / src_rel, stage / rel)
         import os as _os
         prev_flag = _os.environ.get("HARNESS_IN_PROMOTE_STAGE")
         _os.environ["HARNESS_IN_PROMOTE_STAGE"] = "1"
@@ -254,9 +262,7 @@ def cmd_promote(root: Path, run_id: str, new_policy_version: int | None = None) 
     # Install verified candidate into production root atomically per entry
     for rel in MUTABLE_PATHS:
         src_rel = "skills-src" if rel == ".agents/skills" else rel
-        src = cand_dir / src_rel
-        if src.exists():
-            _copy_entry(src, root / rel)
+        _install_entry(cand_dir / src_rel, root / rel)
 
     new_manifest = {
         "impl_version": next_impl,
@@ -296,9 +302,7 @@ def cmd_rollback(root: Path, target_version: str | None = None, force_policy_rev
             raise RuntimeError("force_policy_revert requires a valid trusted_user override_id")
 
     for rel in MUTABLE_PATHS:
-        src = rel_dir / rel
-        if src.exists():
-            _copy_entry(src, root / rel)
+        _install_entry(rel_dir / rel, root / rel)
 
     # Purge only derived snapshots produced by the faulty release (human facts untouched! B17)
     store = MemoryStore(root)

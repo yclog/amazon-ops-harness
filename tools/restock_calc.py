@@ -76,7 +76,12 @@ def load_rows(path: Path, sheet: str | None = None) -> list[dict]:
     suffix = path.suffix.lower()
     if suffix == ".json":
         raw_items = json.loads(path.read_text(encoding="utf-8"))
-        # Normalize keys preserving None
+        seen_keys = set()
+        for it in raw_items:
+            k = (str(it.get("store", "DEFAULT")).strip(), str(it.get("site", "DEFAULT")).strip().upper(), str(it.get("asin", "")).strip())
+            if k in seen_keys:
+                raise ValueError(f"Duplicate (store, site, asin) in JSON input {k}; supply pre-aggregated rows or use CSV/XLSX")
+            seen_keys.add(k)
         return raw_items
 
     raw_rows = []
@@ -232,6 +237,14 @@ def calculate_restock(rows: list[dict], coverage_weeks: float = 8.0) -> dict:
                     "type": "inventory_formula_mismatch",
                     "detail": f"available={available} != sum(components)={sum(comp_vals)}",
                 })
+
+        if available is not None and pending_transfer is not None and float(pending_transfer) > float(available):
+            reasons.append("pending_transfer_exceeds_available(G24)")
+            alerts.append({
+                "store": store, "site": site, "asin": asin,
+                "type": "pending_transfer_exceeds_available",
+                "detail": f"pending_transfer={pending_transfer} > available={available}",
+            })
 
         if is_seasonal:
             reasons.append("seasonal_item_requires_cutoff_review(G25)")

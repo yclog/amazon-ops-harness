@@ -28,7 +28,7 @@ def main():
 
     root = Path(args.root).resolve()
     integrity = None
-    if not args.skip_integrity and (root / "kernel" / "release_manifest.json").exists():
+    if not args.skip_integrity and (root / "evolution" / "release_manifest.json").exists():
         integrity = cmd_check_integrity(root, heal=False)
         if not integrity["ok"]:
             print(json.dumps({"status": "integrity_alert", "integrity": integrity}, ensure_ascii=False, indent=2))

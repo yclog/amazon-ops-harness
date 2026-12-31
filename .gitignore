@@ -12,3 +12,4 @@ memory/runtime/*.db*
 evolution/candidates/*
 !evolution/candidates/README.md
 evolution/backups/*
+uv.lock
