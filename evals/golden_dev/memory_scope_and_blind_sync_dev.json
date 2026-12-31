@@ -1,0 +1,72 @@
+{
+  "scope_matrix": {
+    "rule": {
+      "kind": "temporary",
+      "flow": "restock",
+      "site": "UK",
+      "product": "B0DEV00001",
+      "stage": "mature",
+      "until": "2027-01-07",
+      "value": "trial_20_units"
+    },
+    "checks": [
+      {
+        "query": {
+          "site": "UK",
+          "product": "B0DEV00001",
+          "stage": "mature",
+          "as_of": "2027-01-05"
+        },
+        "applies": true
+      },
+      {
+        "query": {
+          "site": "UK",
+          "product": "B0DEV00002",
+          "stage": "mature",
+          "as_of": "2027-01-05"
+        },
+        "applies": false
+      },
+      {
+        "query": {
+          "site": "DE",
+          "product": "B0DEV00001",
+          "stage": "mature",
+          "as_of": "2027-01-05"
+        },
+        "applies": false
+      },
+      {
+        "query": {
+          "site": "UK",
+          "product": "B0DEV00001",
+          "stage": "launch",
+          "as_of": "2027-01-05"
+        },
+        "applies": false
+      },
+      {
+        "query": {
+          "site": "UK",
+          "product": "B0DEV00001",
+          "stage": "mature",
+          "as_of": "2027-01-10"
+        },
+        "applies": false
+      }
+    ]
+  },
+  "cross_table_mismatch_pair": {
+    "week_csv": "站点,ASIN,原标签,周销,毛利率\nUK,B0DEV90001,铺货-B1,10,0.20\n",
+    "month_csv": "站点,ASIN,30天毛利率\nUK,B0DEV90002,0.15\n",
+    "expected_relation": "UNEQUAL (must remain distinct tokens after sanitization!)"
+  },
+  "new_product_fact_growth_check": {
+    "required_tiers": [
+      "product_fact",
+      "snapshot"
+    ],
+    "must_be_proposable_without_editing_seed": true
+  }
+}

@@ -38,12 +38,17 @@ def patch(src, updates, locks, sheet=None):
     check(src.suffix.lower() == '.xlsx' and type(updates) is dict and updates, '仅支持非空 xlsx 局部修改')
     original = src.read_bytes()
     w = load_workbook(BytesIO(original))
-    locked = {coordinate(w, ref) for ref in locks}
-    if sheet:
-        locked.update(coordinate(w, ref, sheet) for ref in locks)
+    target_sheet = coordinate(w, 'A1', sheet)[0] if sheet else None
+    locked = set()
+    for ref in locks:
+        if '!' in ref:
+            locked.add(coordinate(w, ref))
+        else:
+            locked.update(coordinate(w, ref, sname) for sname in w.sheetnames)
     allowed = set()
     for ref, value in updates.items():
-        pos = coordinate(w, ref, sheet)
+        pos = coordinate(w, ref, target_sheet)
+        check(not target_sheet or pos[0] == target_sheet, '禁止跨表修改未授权工作表')
         check(pos not in locked and pos not in allowed, '锁格或重复坐标')
         cell = w[pos[0]].cell(*pos[1:])
         check(cell.data_type != 'f', '禁止改公式')

@@ -2,10 +2,10 @@
 import argparse
 import html
 import json
+import math
 import re
 import sys
 import uuid
-import math
 from pathlib import Path
 
 from kernel import journal as j, excel
@@ -29,8 +29,8 @@ def listing(root, a, facts, run):
         return dict(html=rendered)
     locks = [s for s in a.lock.split(',') if s]
     for fact in facts:
-        if fact['kind'] == 'product_fact':
-            locks.extend(fact['value']['locked_cells'])
+        if fact['kind'] == 'product_fact' and isinstance(fact['value'], dict):
+            locks.extend(fact['value'].get('locked_cells', []))
         if fact['kind'] == 'lock':
             locks.append(fact['value'])
     j.check(locks or a.product_id and any(x['kind'] == 'product_fact' for x in facts), '请提供已核对的锁格或本品档案')
@@ -54,6 +54,58 @@ def deliver(root, a, run, data):
     return str(out)
 
 
+def _run_allocation(a, t):
+    j.check(a.input, '缺输入表')
+    inp = Path(a.input)
+    if inp.suffix.lower() == '.json':
+        payload = j.read(inp)
+        spec = payload.get('inputs', payload) if isinstance(payload, dict) else {}
+        rows = list(spec.get('items', []))
+        if isinstance(spec.get('zero_weight_item'), dict):
+            rows.append(spec['zero_weight_item'])
+        if isinstance(spec.get('zero_weight_items'), list):
+            rows.extend(spec['zero_weight_items'])
+        total_val = a.total
+        if total_val is None and isinstance(spec, dict):
+            for tk in ('total_freight', 'total_duty', 'total_tax', 'total_fee',
+                       'total_cost', 'total_amount', 'total', 'amount'):
+                if tk in spec and spec[tk] is not None:
+                    total_val = spec[tk]
+                    break
+            if total_val is None:
+                for tk, tv in spec.items():
+                    if (tk.startswith('total_') or tk.endswith('_total')) and tv is not None:
+                        total_val = tv
+                        break
+        curr = a.currency or (spec.get('currency') if isinstance(spec, dict) else None)
+        if a.allocate:
+            key_field, weight_field = a.allocate
+        else:
+            key_field = next((k for k in ('sku', 'msku', 'asin', 'ref', 'product_id', 'item_id', 'id')
+                              if any(isinstance(r, dict) and k in r for r in rows)), None)
+            if key_field is None:
+                key_field = next((k for r in rows if isinstance(r, dict) for k in r
+                                  if k not in ('currency', 'site', 'store')), 'sku')
+            weight_field = next((k for k in ('chargeable_kg', 'weight', 'weight_kg', 'value', 'declared_value',
+                                             'basis_value', 'basis', 'cbm', 'volume', 'qty', 'quantity')
+                                 if any(isinstance(r, dict) and k in r for r in rows)), None)
+            if weight_field is None:
+                weight_field = next((k for r in rows if isinstance(r, dict) for k in r
+                                     if k not in (key_field, 'currency', 'site', 'store')), 'weight')
+        t.rows = rows
+        t.headers = [key_field, weight_field]
+        return work.allocate(rows, total_val, key_field=key_field, weight_field=weight_field, currency_code=curr, table=t)
+    j.check(a.total is not None, '分摊须提供 --total 总金额')
+    if a.allocate:
+        t.read(a.input, a.site, a.sheet, a.allocate)
+        key_field, weight_field = 'ref', 'weight'
+    else:
+        t.read(a.input, a.site, a.sheet)
+        key_field = next((k for k in ('sku', 'msku', 'asin', 'ref') if k in t.headers), 'sku')
+        weight_field = next((k for k in ('weight', 'basis_value') if k in t.headers), 'weight')
+    return work.allocate(t.rows, a.total, key_field=key_field, weight_field=weight_field, currency_code=a.currency, table=t)
+
+
 def business(root, a, t, run):
     if a.flow in j.FLOWS:
         j.check(a.site, '须指定站点，避免套用其他站点规则')
@@ -61,6 +113,8 @@ def business(root, a, t, run):
     policy = next((e['value'] for e in facts if e['kind'] == 'policy'), None)
     if a.flow == 'listing':
         return listing(root, a, facts, run)
+    if a.flow == 'freight_allocation' or a.allocate:
+        return _run_allocation(a, t)
     recipe = next((e['value'] for e in facts if e['kind'] == 'recipe'), None)
     if a.flow not in j.FLOWS:
         if not recipe:
@@ -83,7 +137,9 @@ def business(root, a, t, run):
         return work.weekly(t, policy, month)
     if a.flow == 'sp_ads':
         existing = Path(a.existing).read_text(encoding='utf-8-sig').casefold().splitlines() if a.existing else []
-        snapshot = next((e['value'] for e in facts if e['kind']=='snapshot'), {})
+        snaps = [e for e in facts if e['kind'] == 'snapshot' and isinstance(e['value'], dict)
+                 and e['value'].get('observed_date')]
+        snapshot = max(snaps, key=lambda e: (e['value']['observed_date'], e['at']))['value'] if snaps else {}
         margin = a.margin
         warnings = []
         if snapshot:
@@ -96,7 +152,7 @@ def business(root, a, t, run):
                 if margin is None and 'gross_margin_30d_ratio' in snapshot:
                     margin = 100*snapshot['gross_margin_30d_ratio']
         j.check(margin is None or math.isfinite(margin), '无效毛利率')
-        result = work.ads(t, a.site, facts, margin, a.prefix, existing)
+        result = work.ads(t, a.site, facts, margin, a.prefix, existing, stage=a.stage)
         result['warnings'] = warnings
         if warnings:
             t.warn(t.rows[0])
@@ -148,9 +204,11 @@ def main(root=ROOT):
     p.add_argument('flow')
     p.add_argument('input', nargs='?')
     p.add_argument('--site', choices=j.SITES)
-    for name in ('product-id','stage','as-of','sheet','month','output','updates','task','existing','report','receipt'):
+    for name in ('product-id', 'stage', 'as-of', 'sheet', 'month', 'output', 'updates',
+                 'task', 'existing', 'report', 'receipt', 'approval', 'currency', 'total'):
         p.add_argument('--'+name)
     p.add_argument('--compare', nargs=3)
+    p.add_argument('--allocate', nargs=2)
     p.add_argument('--margin', type=float)
     p.add_argument('--prefix', default='SP')
     p.add_argument('--description', default='')
@@ -168,13 +226,16 @@ def main(root=ROOT):
     if a.flow == 'sync':
         return sync.sync(root)
     if a.flow == 'init':
-        return j.propose(root, **j.loads(a.input))
+        key = j.propose(root, **j.loads(a.input))
+        return j.approval_card(root, key)
     if a.flow == 'promote':
-        return j.promote(root, a.input)
+        approval = j.loads(a.approval) if isinstance(a.approval, str) and a.approval.lstrip().startswith('{') else a.approval
+        return j.promote(root, a.input, approval)
     if a.flow == 'decision':
         return review.decision(root, a.input, a.receipt, a.confounder, a.report)
     j.check(re.fullmatch('[a-z][a-z_]{1,31}', a.flow), '流程名应为英文小写和下划线')
     j.check(not a.compare or a.flow not in j.FLOWS, '不能覆盖现有入口')
+    j.check(not a.allocate or a.flow not in j.FLOWS, '不能覆盖现有入口')
     return execute(root, a)
 
 

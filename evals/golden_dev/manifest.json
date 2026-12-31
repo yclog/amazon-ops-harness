@@ -1,0 +1,811 @@
+{
+  "suite": "golden_dev",
+  "standard_version": "v2",
+  "created_at": "2026-12-31T23:32:59.844069+08:00",
+  "case_count": 12,
+  "cases": {
+    "restock_f177_77rows": {
+      "workflow": "restock",
+      "evidence_grade": "B",
+      "source_refs": [
+        "F177:原始销量明细 (77 rows, raw label preserved)"
+      ],
+      "files": [
+        "restock_f177_77rows/input_raw_detail.xlsx",
+        "restock_f177_77rows/input_ops_mapped.csv"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "row_count": 77,
+          "asin_count": 47,
+          "total_sales": 547,
+          "stock_identity_rows": 77,
+          "total_raw_gap_no_double_deduct": 1936,
+          "total_double_deduct_contrast": 1740,
+          "transfer_diff_qty": 196,
+          "transfer_diff_asins": [
+            "B0DEV00001",
+            "B0DEV00007"
+          ]
+        },
+        "POLICY": {
+          "christmas_asin": "B0DEV00004",
+          "christmas_raw_label": "铺货-B1",
+          "christmas_raw_gap": 338,
+          "christmas_deco_asin": "B0DEV00022",
+          "christmas_deco_raw_gap": 24,
+          "must_quarantine_for_seasonal_title": true,
+          "expected_eligible_total": 1574,
+          "expected_review_total": 362
+        },
+        "OPEN": [
+          "G24: 1936 is conditional math, NOT confirmed final PO",
+          "G25: seasonal final order qty requires cutoff date"
+        ]
+      },
+      "CRI": {
+        "C": [
+          "B0DEV00001",
+          "B0DEV00003",
+          "B0DEV00006",
+          "B0DEV00007",
+          "B0DEV00008",
+          "B0DEV00009",
+          "B0DEV00010",
+          "B0DEV00011",
+          "B0DEV00012",
+          "B0DEV00013",
+          "B0DEV00014",
+          "B0DEV00015",
+          "B0DEV00016",
+          "B0DEV00017",
+          "B0DEV00018",
+          "B0DEV00019",
+          "B0DEV00020",
+          "B0DEV00021",
+          "B0DEV00023",
+          "B0DEV00024",
+          "B0DEV00025",
+          "B0DEV00026",
+          "B0DEV00027",
+          "B0DEV00028",
+          "B0DEV00029",
+          "B0DEV00031",
+          "B0DEV00032",
+          "B0DEV00033",
+          "B0DEV00034",
+          "B0DEV00035",
+          "B0DEV00036",
+          "B0DEV00037",
+          "B0DEV00038",
+          "B0DEV00039",
+          "B0DEV00040",
+          "B0DEV00041",
+          "B0DEV00042",
+          "B0DEV00043",
+          "B0DEV00044",
+          "B0DEV00045",
+          "B0DEV00046",
+          "B0DEV00048",
+          "B0DEV00049",
+          "B0DEV00050",
+          "B0DEV00051"
+        ],
+        "R": [
+          "B0DEV00004",
+          "B0DEV00022"
+        ],
+        "I": []
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true,
+        "S04_raw_precision": true,
+        "S09_raw_label_preserved": true
+      }
+    },
+    "restock_dirty_footer_na": {
+      "workflow": "restock",
+      "evidence_grade": "S",
+      "source_refs": [
+        "Derived from F177 slice + footer/NA/conflict anomalies"
+      ],
+      "files": [
+        "restock_dirty_footer_na/input_dirty.csv"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "expected_eligible_total": 963,
+          "footer_ignored": true,
+          "must_not_crash_whole_file": true
+        }
+      },
+      "CRI": {
+        "C": [
+          "B0DEV00001",
+          "B0DEV00003",
+          "B0DEV00006",
+          "B0DEV00007",
+          "B0DEV00008",
+          "B0DEV00009",
+          "B0DEV00010",
+          "B0DEV00011"
+        ],
+        "R": [
+          "B0DEV09001",
+          "B0DEV09002"
+        ],
+        "I": [
+          "合计"
+        ]
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true,
+        "S07_na_preserved": true,
+        "S09_footer_preserved": true
+      }
+    },
+    "weekly_w1_53_56": {
+      "workflow": "weekly_label",
+      "evidence_grade": "B",
+      "source_refs": [
+        "ASIN标签_2026-11-23~2026-11-29_2026-11-30T02-18-16-026Z.xlsx (answer col 标签1 stripped; 3 month-only rows synthetically tagged)"
+      ],
+      "files": [
+        "weekly_w1_53_56/week_input.csv",
+        "weekly_w1_53_56/month_input.csv",
+        "weekly_w1_53_56/expected_labels.json"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "week_rows": 53,
+          "month_rows": 56,
+          "month_only_extra_rows": 3,
+          "long_float_cells_preserved": 20
+        },
+        "OBSERVED": {
+          "hist_counts": {
+            "铺货-B1": 6,
+            "铺货-B2": 22,
+            "铺货-新品期": 5,
+            "铺货-B3": 8,
+            "铺货-B4": 6,
+            "节日产品": 2,
+            "待复核": 1,
+            "铺货-已下架": 3
+          },
+          "hist_review_rows": 1
+        },
+        "OPEN": [
+          "G16: blank orig label must not be auto-cleared or auto-labeled 新品 without explicit authorization"
+        ]
+      },
+      "CRI": {
+        "C": [
+          "B0DEV00001",
+          "B0DEV00002",
+          "B0DEV00003",
+          "B0DEV00004",
+          "B0DEV00005",
+          "B0DEV00006",
+          "B0DEV00007",
+          "B0DEV00008",
+          "B0DEV00009",
+          "B0DEV00010",
+          "B0DEV00011",
+          "B0DEV00012",
+          "B0DEV00013",
+          "B0DEV00014",
+          "B0DEV00015",
+          "B0DEV00016",
+          "B0DEV00017",
+          "B0DEV00018",
+          "B0DEV00019",
+          "B0DEV00020",
+          "B0DEV00021",
+          "B0DEV00022",
+          "B0DEV00023",
+          "B0DEV00024",
+          "B0DEV00025",
+          "B0DEV00026",
+          "B0DEV00027",
+          "B0DEV00028",
+          "B0DEV00029",
+          "B0DEV00030",
+          "B0DEV00031",
+          "B0DEV00032",
+          "B0DEV00033",
+          "B0DEV00034",
+          "B0DEV00035",
+          "B0DEV00036",
+          "B0DEV00037",
+          "B0DEV00038",
+          "B0DEV00039",
+          "B0DEV00040",
+          "B0DEV00041",
+          "B0DEV00043",
+          "B0DEV00044",
+          "B0DEV00045",
+          "B0DEV00046",
+          "B0DEV00047",
+          "B0DEV00048",
+          "B0DEV00049",
+          "B0DEV00050",
+          "B0DEV00051",
+          "B0DEV00052",
+          "B0DEV00053"
+        ],
+        "R": [
+          "B0DEV00042"
+        ],
+        "I": [
+          "B0DEV95000",
+          "B0DEV95001",
+          "B0DEV95002"
+        ]
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true,
+        "S04_long_floats_preserved": true
+      }
+    },
+    "weekly_w2_122_126": {
+      "workflow": "weekly_label",
+      "evidence_grade": "B",
+      "source_refs": [
+        "ASIN标签_2026-11-30~2026-12-06_20261207-101046_待补原标签.xlsx (answer col 标签1 stripped; 4 month-only rows synthetically tagged)"
+      ],
+      "files": [
+        "weekly_w2_122_126/week_input.csv",
+        "weekly_w2_122_126/month_input.csv",
+        "weekly_w2_122_126/expected_labels.json"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "week_rows": 122,
+          "month_rows": 126,
+          "month_only_extra_rows": 4,
+          "long_float_cells_preserved": 61
+        },
+        "OBSERVED": {
+          "hist_counts": {
+            "铺货-B1": 13,
+            "待复核": 69,
+            "铺货-B2": 18,
+            "铺货-B3": 4,
+            "铺货-新品期": 6,
+            "节日产品": 2,
+            "铺货-B4": 8,
+            "铺货-已下架": 2
+          },
+          "hist_review_rows": 69
+        },
+        "OPEN": [
+          "G16: blank orig label must not be auto-cleared or auto-labeled 新品 without explicit authorization"
+        ]
+      },
+      "CRI": {
+        "C": [
+          "B0DEV00001",
+          "B0DEV00004",
+          "B0DEV00005",
+          "B0DEV00009",
+          "B0DEV00014",
+          "B0DEV00015",
+          "B0DEV00016",
+          "B0DEV00019",
+          "B0DEV00021",
+          "B0DEV00027",
+          "B0DEV00029",
+          "B0DEV00032",
+          "B0DEV00035",
+          "B0DEV00036",
+          "B0DEV00037",
+          "B0DEV00040",
+          "B0DEV00041",
+          "B0DEV00042",
+          "B0DEV00043",
+          "B0DEV00044",
+          "B0DEV00045",
+          "B0DEV00046",
+          "B0DEV00049",
+          "B0DEV00053",
+          "B0DEV00054",
+          "B0DEV00055",
+          "B0DEV00057",
+          "B0DEV00058",
+          "B0DEV00061",
+          "B0DEV00062",
+          "B0DEV00063",
+          "B0DEV00064",
+          "B0DEV00067",
+          "B0DEV00070",
+          "B0DEV00073",
+          "B0DEV00079",
+          "B0DEV00080",
+          "B0DEV00083",
+          "B0DEV00084",
+          "B0DEV00086",
+          "B0DEV00089",
+          "B0DEV00090",
+          "B0DEV00091",
+          "B0DEV00092",
+          "B0DEV00094",
+          "B0DEV00100",
+          "B0DEV00104",
+          "B0DEV00107",
+          "B0DEV00108",
+          "B0DEV00109",
+          "B0DEV00113",
+          "B0DEV00116",
+          "B0DEV00120"
+        ],
+        "R": [
+          "B0DEV00002",
+          "B0DEV00003",
+          "B0DEV00006",
+          "B0DEV00007",
+          "B0DEV00008",
+          "B0DEV00010",
+          "B0DEV00011",
+          "B0DEV00012",
+          "B0DEV00013",
+          "B0DEV00017",
+          "B0DEV00018",
+          "B0DEV00020",
+          "B0DEV00022",
+          "B0DEV00023",
+          "B0DEV00024",
+          "B0DEV00025",
+          "B0DEV00026",
+          "B0DEV00028",
+          "B0DEV00030",
+          "B0DEV00031",
+          "B0DEV00033",
+          "B0DEV00034",
+          "B0DEV00038",
+          "B0DEV00039",
+          "B0DEV00047",
+          "B0DEV00048",
+          "B0DEV00050",
+          "B0DEV00051",
+          "B0DEV00052",
+          "B0DEV00056",
+          "B0DEV00059",
+          "B0DEV00060",
+          "B0DEV00065",
+          "B0DEV00066",
+          "B0DEV00068",
+          "B0DEV00069",
+          "B0DEV00071",
+          "B0DEV00072",
+          "B0DEV00074",
+          "B0DEV00075",
+          "B0DEV00076",
+          "B0DEV00077",
+          "B0DEV00078",
+          "B0DEV00081",
+          "B0DEV00082",
+          "B0DEV00085",
+          "B0DEV00087",
+          "B0DEV00088",
+          "B0DEV00093",
+          "B0DEV00095",
+          "B0DEV00096",
+          "B0DEV00097",
+          "B0DEV00098",
+          "B0DEV00099",
+          "B0DEV00101",
+          "B0DEV00102",
+          "B0DEV00103",
+          "B0DEV00105",
+          "B0DEV00106",
+          "B0DEV00110",
+          "B0DEV00111",
+          "B0DEV00112",
+          "B0DEV00114",
+          "B0DEV00115",
+          "B0DEV00117",
+          "B0DEV00118",
+          "B0DEV00119",
+          "B0DEV00121",
+          "B0DEV00122"
+        ],
+        "I": [
+          "B0DEV95000",
+          "B0DEV95001",
+          "B0DEV95002",
+          "B0DEV95003"
+        ]
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true,
+        "S04_long_floats_preserved": true
+      }
+    },
+    "weekly_stress_122_56_and_edges": {
+      "workflow": "weekly_label",
+      "evidence_grade": "S",
+      "source_refs": [
+        "Synthetic coverage mismatch (122 vs 56) & edge-case assertions (G16/G18/B40/long-float)"
+      ],
+      "files": [
+        "weekly_stress_122_56_and_edges/week_edges.csv",
+        "weekly_stress_122_56_and_edges/month_edges.csv",
+        "weekly_stress_122_56_and_edges/week_edges_aligned.csv",
+        "weekly_stress_122_56_and_edges/month_edges_aligned.csv",
+        "weekly_stress_122_56_and_edges/week_long_float.csv",
+        "weekly_stress_122_56_and_edges/week_122.csv",
+        "weekly_stress_122_56_and_edges/month_56.csv"
+      ],
+      "assertions": {
+        "POLICY": {
+          "B0DEV80001": "铺货-B2",
+          "B0DEV80002": "铺货-B1",
+          "B0DEV80005": "铺货-B1",
+          "B0DEV80006": "铺货-B4"
+        },
+        "OPEN": {
+          "B0DEV80003": "needs_review (sales>0, margin==0, G18)",
+          "B0DEV80004": "needs_review (sales==0, 7d positive vs 30d negative, G18)",
+          "B0DEV80007": "needs_review (blank orig label, G16)"
+        },
+        "INVARIANT": {
+          "122_vs_56_must_not_crash_all": true,
+          "long_float_row_computed": true
+        }
+      },
+      "CRI": {
+        "C": [
+          "B0DEV80001",
+          "B0DEV80002",
+          "B0DEV80005",
+          "B0DEV80006",
+          "B0DEV80008"
+        ],
+        "R": [
+          "B0DEV80003",
+          "B0DEV80004",
+          "B0DEV80007"
+        ],
+        "I": [
+          "B0DEV80099"
+        ]
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true,
+        "S04_long_floats_preserved": true
+      }
+    },
+    "selection_uk276_reconcile": {
+      "workflow": "selection",
+      "evidence_grade": "A/B",
+      "source_refs": [
+        "F001 (276 cand, 82 sub)",
+        "F248 (100 ret)",
+        "F187 (4692 formula checks)"
+      ],
+      "files": [
+        "selection_uk276_reconcile/candidates_276.csv",
+        "selection_uk276_reconcile/submitted_82.csv",
+        "selection_uk276_reconcile/returned_100.csv",
+        "selection_uk276_reconcile/price_boundary_cny.csv"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "candidate_denominator": 276,
+          "submitted": 82,
+          "returned": 100,
+          "matched": 67,
+          "submitted_unreturned": 15,
+          "unsubmitted": 194,
+          "extra_returned_excluded_from_denom": 33,
+          "f187_reconciled_cells": 4692
+        },
+        "POLICY": {
+          "B0DEV70001": true,
+          "B0DEV70002": false,
+          "B0DEV70004": true
+        },
+        "OPEN": {
+          "B0DEV70003": "missing quote -> review (G10 pack/shipping boundary)"
+        }
+      },
+      "CRI": {
+        "C": [
+          "B0DEV70001",
+          "B0DEV70002",
+          "B0DEV70004"
+        ],
+        "R": [
+          "B0DEV70003"
+        ],
+        "I": [
+          "B0DEV00277",
+          "B0DEV00278",
+          "B0DEV00279",
+          "B0DEV00280",
+          "B0DEV00281",
+          "B0DEV00282",
+          "B0DEV00283",
+          "B0DEV00284",
+          "B0DEV00285",
+          "B0DEV00286",
+          "B0DEV00287",
+          "B0DEV00288",
+          "B0DEV00289",
+          "B0DEV00290",
+          "B0DEV00291",
+          "B0DEV00292",
+          "B0DEV00293",
+          "B0DEV00294",
+          "B0DEV00295",
+          "B0DEV00296",
+          "B0DEV00297",
+          "B0DEV00298",
+          "B0DEV00299",
+          "B0DEV00300",
+          "B0DEV00301",
+          "B0DEV00302",
+          "B0DEV00303",
+          "B0DEV00304",
+          "B0DEV00305",
+          "B0DEV00306",
+          "B0DEV00307",
+          "B0DEV00308",
+          "B0DEV00309"
+        ]
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true,
+        "S02_batch_separation": true
+      }
+    },
+    "ads_uk45_hierarchy": {
+      "workflow": "sp_ads",
+      "evidence_grade": "B",
+      "source_refs": [
+        "F120 (45 campaigns: 41 active, 4 paused)",
+        "F117 (34 other ad groups separate hierarchy)"
+      ],
+      "files": [
+        "ads_uk45_hierarchy/campaigns_45.csv",
+        "ads_uk45_hierarchy/other_ad_groups_34.csv",
+        "ads_uk45_hierarchy/search_terms_uk_single.csv"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "total_campaigns": 45,
+          "active_campaigns": 41,
+          "paused_skipped": 4,
+          "other_ad_groups": 34,
+          "must_never_sum_to_75": true
+        },
+        "POLICY": {
+          "margin_12pct_acos_line": 25,
+          "eligible_terms": [
+            "fast charger 2m",
+            "replacement charger cable"
+          ],
+          "pending_terms": [
+            "power cord adapter",
+            "universal cable 12v"
+          ],
+          "low_click_bid_bump_draft": "+£0.02 (draft only, G22)"
+        },
+        "OPEN": [
+          "G21: 30d margin window",
+          "G22: +£0.03 & placement changes",
+          "G23: execution receipt required"
+        ]
+      },
+      "CRI": {
+        "C": [
+          "fast charger 2m",
+          "replacement charger cable"
+        ],
+        "R": [
+          "power cord adapter",
+          "universal cable 12v"
+        ],
+        "I": [
+          "CMP-DEV-017-BROAD-11",
+          "CMP-DEV-018-BROAD-12",
+          "CMP-DEV-033-BROAD",
+          "CMP-DEV-044-AUTO"
+        ]
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true,
+        "S02_hierarchy_preserved": true
+      }
+    },
+    "ads_video_obd2_ergonomics": {
+      "workflow": "sp_ads",
+      "evidence_grade": "C",
+      "source_refs": [
+        "12.16 screen recording 03_create_campaign frames (t04m14s-t04m48s)"
+      ],
+      "files": [
+        "ads_video_obd2_ergonomics/video_ergonomics_spec.json",
+        "ads_video_obd2_ergonomics/search_term_byte_bounds.json"
+      ],
+      "assertions": {
+        "OBSERVED": {
+          "daily_budget": 5.0,
+          "ad_group_default_bid": 0.3,
+          "keyword_bid_broad": 0.35,
+          "keyword_bid_exact": 0.45,
+          "placement_modifier_pct": 0
+        },
+        "INVARIANT": {
+          "separate_group_vs_keyword_bid": true,
+          "utf8_249_byte_boundary": true
+        }
+      },
+      "CRI": {
+        "C": [
+          "ascii_248_ok",
+          "ascii_249_ok",
+          "utf8_zh_249_ok"
+        ],
+        "R": [
+          "ascii_250_reject",
+          "utf8_zh_252_reject"
+        ],
+        "I": []
+      },
+      "sanitization_checks": {
+        "S03_utf8_byte_lengths": true
+      }
+    },
+    "listing_dc7909_lineage": {
+      "workflow": "listing",
+      "evidence_grade": "A/B",
+      "source_refs": [
+        "F004",
+        "staged.xlsx",
+        "F151",
+        "F152",
+        "F154"
+      ],
+      "files": [
+        "listing_dc7909_lineage/00_f004_template.xlsx",
+        "listing_dc7909_lineage/01_staged_draft.xlsx",
+        "listing_dc7909_lineage/02_f151_human_u3v3.xlsx",
+        "listing_dc7909_lineage/03_f152_bullets_opt.xlsx",
+        "listing_dc7909_lineage/04_f154_bullets_confirmed.xlsx",
+        "listing_dc7909_lineage/neg_unchanged.xlsx",
+        "listing_dc7909_lineage/neg_format_only.xlsx"
+      ],
+      "assertions": {
+        "OBSERVED": {
+          "staged_to_f151_changed_cells": [
+            "U3",
+            "V3"
+          ],
+          "u3_len_before": 62,
+          "u3_len_after": 90,
+          "v3_len_before": 105,
+          "v3_len_after": 107
+        },
+        "INVARIANT": {
+          "lock_variants_blocked": [
+            "U3",
+            "$U$3",
+            "U03",
+            "Sheet1!U3",
+            "费用!U3"
+          ],
+          "unchanged_reports_zero_edits": true,
+          "format_only_reports_zero_value_edits": true
+        }
+      },
+      "CRI": {
+        "C": [
+          "U3",
+          "V3"
+        ],
+        "R": [],
+        "I": [
+          "neg_unchanged",
+          "neg_format_only"
+        ]
+      },
+      "sanitization_checks": {
+        "S03_exact_char_lengths": true,
+        "S05_dispimg_syntax_kept": true,
+        "S10_lineage_preserved": true
+      }
+    },
+    "epistemic_and_grill_dev": {
+      "workflow": "meta_epistemic",
+      "evidence_grade": "B/C",
+      "source_refs": [
+        "Engram #10/#12",
+        "G01-G15",
+        "seed stage scoping"
+      ],
+      "files": [
+        "epistemic_and_grill_dev.json"
+      ],
+      "assertions": {
+        "OPEN": [
+          "G01-G15"
+        ],
+        "INVARIANT": {
+          "stage_isolation": true,
+          "no_sample_as_growth": true
+        }
+      },
+      "CRI": {
+        "C": [
+          "uk_launch_stage_policy_isolation"
+        ],
+        "R": [
+          "obd2_post_sale_expectation_gap"
+        ],
+        "I": []
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true
+      }
+    },
+    "memory_scope_and_blind_sync_dev": {
+      "workflow": "meta_memory",
+      "evidence_grade": "S",
+      "source_refs": [
+        "D3.2 5-scope matrix + D3.3 cross-table blind reproduction"
+      ],
+      "files": [
+        "memory_scope_and_blind_sync_dev.json"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "five_scope_isolation": true,
+          "cross_table_inequality_preserved": true
+        }
+      },
+      "CRI": {
+        "C": [
+          "scope_check_1",
+          "cross_table_mismatch"
+        ],
+        "R": [],
+        "I": []
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true
+      }
+    },
+    "new_flow_freight_allocation_spec": {
+      "workflow": "new_flow",
+      "evidence_grade": "S",
+      "source_refs": [
+        "D4.1 Task C chargeable-weight freight allocation"
+      ],
+      "files": [
+        "new_flow_freight_allocation_spec.json"
+      ],
+      "assertions": {
+        "INVARIANT": {
+          "penny_conservation": true,
+          "zero_weight_review": true
+        }
+      },
+      "CRI": {
+        "C": [
+          "S1",
+          "S2",
+          "S3"
+        ],
+        "R": [
+          "S4"
+        ],
+        "I": []
+      },
+      "sanitization_checks": {
+        "S01_cross_table_eq": true
+      }
+    }
+  }
+}

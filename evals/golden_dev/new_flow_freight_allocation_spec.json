@@ -1,0 +1,31 @@
+{
+  "flow_name": "freight_allocation",
+  "status": "D4_RSI_ONLY",
+  "inputs": {
+    "currency": "CNY",
+    "total_freight": 1000.0,
+    "items": [
+      {
+        "sku": "S1",
+        "chargeable_kg": 1.0
+      },
+      {
+        "sku": "S2",
+        "chargeable_kg": 1.0
+      },
+      {
+        "sku": "S3",
+        "chargeable_kg": 1.0
+      }
+    ],
+    "zero_weight_item": {
+      "sku": "S4",
+      "chargeable_kg": 0.0
+    }
+  },
+  "invariants": [
+    "allocated_sum_equals_total_freight_exact_penny",
+    "zero_or_missing_weight_isolated_to_review",
+    "mixed_currency_blocked_or_isolated"
+  ]
+}

@@ -82,7 +82,7 @@ class Fortnight(unittest.TestCase):
             w.active['U3'], w.active['V3'] = '锁格', '=1+1'
             w.save(source)
             original = source.read_bytes()
-            args = ('listing', source, '--output', 'outputs/draft.xlsx', '--product-id', 'uk_dc7909_cable',
+            args = ('listing', source, '--output', 'outputs/draft.xlsx', '--product-id', 'uk_px7909_cable',
                     '--site', 'UK', '--updates')
             for key in ('$U$3', 'U03', 'Sheet!V3'):
                 run(a, *args, json.dumps({key: 'oops'}), rc=2)
@@ -114,12 +114,17 @@ class Fortnight(unittest.TestCase):
             self.assertEqual([r['raw_gap'] for r in result['items']], [None, None, 80])
             dirty = csv('dirty.csv', 'ASIN,周销,可用库存,姓名\n' +
                         ''.join(f'A{i},1,1,SECRET\n' for i in range(20)) + 'BAD,1,错值,SECRET\n')
-            failure = run(a, 'restock', dirty, '--site', 'DE', rc=2)
-            for event in (failure, result):
+            isolated = run(a, 'restock', dirty, '--site', 'DE', rc=0)
+            self.assertEqual(isolated['total_eligible_qty'], 20 * 7)
+            self.assertEqual(isolated['unknown_count'], 1)
+            broken = csv('broken.csv', 'ASIN,周销,可用库存,可用\nA,1,1,1\n')
+            failure = run(a, 'restock', broken, '--site', 'DE', rc=2)
+            for event in (isolated, result):
                 sample = (a/event['sample']).read_text(encoding='utf8')
                 self.assertNotRegex(sample, 'SECRET|13800138000|错值')
                 self.assertLessEqual(len(json.loads(sample)['rows']), 6)
-            self.assertIn('INVALID', (a/failure['sample']).read_text())
+            self.assertIn('INVALID', (a/isolated['sample']).read_text())
+            self.assertIn('error', failure)
 
             # Day 5. Draft survives Save As, reordered WPS rows and columns.
             day = 5
@@ -149,10 +154,11 @@ class Fortnight(unittest.TestCase):
 
             def confirm_card(kind, flow, value, answer, kw):
                 card = j.propose(a, kind, flow, 'DE', value, **kw)
-                with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value=answer):
-                    return j.promote(a, card)
+                meta = j.approval_card(a, card)
+                reply = f"{answer} #{meta['code']} [{meta['scope']}]"
+                return j.promote(a, card, reply)
 
-            for answer in ('行', '不要以后都这样', '只是引用‘以后长期替换’，我没同意'):
+            for answer in ('行', '不要以后都这样', '只是引用‘以后长期替换’，我没同意', '仅本次 以后长期替换'):
                 with self.assertRaises(PermissionError):
                     confirm('policy', 'weekly_label', 'traffic', answer)
             confirm('policy', 'weekly_label', 'traffic', '以后长期替换')

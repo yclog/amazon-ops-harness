@@ -1,27 +1,27 @@
 {
   "items": [
     {
-      "store": "PowerTravel-UK",
+      "store": "Shop1-UK",
       "site": "UK",
-      "asin": "B0H67NQK93",
+      "asin": "B0DEV10001",
       "raw_gap": 279,
       "eligible_qty": 279,
       "review_required_qty": 0,
       "needs_human_gate": false
     },
     {
-      "store": "PowerTravel-UK",
+      "store": "Shop1-UK",
       "site": "UK",
-      "asin": "B0H9LHCD9M",
+      "asin": "B0DEV10002",
       "raw_gap": 172,
       "eligible_qty": 172,
       "review_required_qty": 0,
       "needs_human_gate": false
     },
     {
-      "store": "PowerTravel-UK",
+      "store": "Shop1-UK",
       "site": "UK",
-      "asin": "B0HJQ9K3R3",
+      "asin": "B0DEV10003",
       "raw_gap": 338,
       "eligible_qty": 0,
       "review_required_qty": 338,

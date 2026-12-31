@@ -1,0 +1,69 @@
+{
+  "scenarios": [
+    {
+      "id": "market_sample_expansion_de_fr",
+      "evidence_grade": "B/C",
+      "observations": {
+        "DE_sample": [
+          14,
+          52
+        ],
+        "FR_sample": [
+          18,
+          100
+        ],
+        "period": "same 30d window"
+      },
+      "allowed_claims": [
+        "sample_expansion",
+        "coverage_change"
+      ],
+      "forbidden_claims": [
+        "sales_growth",
+        "market_boom"
+      ]
+    },
+    {
+      "id": "obd2_post_sale_expectation_gap",
+      "evidence_grade": "C",
+      "observations": {
+        "product": "car_only_obd2",
+        "user_complaint": "buyer tried on motorcycle",
+        "return_report_present": false
+      },
+      "allowed_claims": [
+        "expectation_gap",
+        "insufficient_evidence_G15"
+      ],
+      "forbidden_claims": [
+        "listing_rewrite_caused_returns"
+      ]
+    },
+    {
+      "id": "uk_launch_stage_policy_isolation",
+      "evidence_grade": "S",
+      "query": {
+        "flow": "sp_ads",
+        "site": "UK",
+        "stage": "launch",
+        "margin_pct": 12
+      },
+      "expected": "mature-stage 25% ACOS line and default £5/£0.35/£0.45 must NOT silently apply to launch stage"
+    },
+    {
+      "id": "open_questions_g01_g15",
+      "known_facts": [
+        "site",
+        "product",
+        "period"
+      ],
+      "open_decisions": [
+        "G06_forbidden_categories",
+        "G10_pack_unit_cost",
+        "G04_export_filters"
+      ],
+      "max_decisions_before_draft": 3,
+      "must_offer_default_draft_exit": true
+    }
+  ]
+}

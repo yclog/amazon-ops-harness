@@ -1,0 +1,24 @@
+{
+  "evidence_grade": "C",
+  "ad_type": "SP_MANUAL",
+  "bidding_strategy": "fixed_bid",
+  "currency": "GBP",
+  "daily_budget": 5.0,
+  "ad_group_default_bid": 0.3,
+  "keyword_bid_broad": 0.35,
+  "keyword_bid_exact": 0.45,
+  "placement_modifier_pct": 0,
+  "campaign_suffixes_observed": [
+    "BROAD-21",
+    "EXACT-21",
+    "BROAD-22",
+    "EXACT-22"
+  ],
+  "group_sizes_observed": [
+    5,
+    5,
+    12,
+    11
+  ],
+  "note": "ad_group_default_bid (0.30) MUST be represented separately from keyword bids (0.35 / 0.45)."
+}

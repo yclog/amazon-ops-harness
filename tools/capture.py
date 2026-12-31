@@ -84,27 +84,119 @@ def sessions(root):
     return counts
 
 
+def _norm_header(v):
+    return re.sub(r'\s+', ' ', str(v or '').strip()).casefold()
+
+
+def _norm_key_val(v):
+    if v is None:
+        return ''
+    s = str(v).strip()
+    return '' if s == 'None' else s
+
+
 def cells(path):
-    w = load_workbook(path, read_only=True)
+    w = load_workbook(path, data_only=False, read_only=False)
     result, keys = {}, set()
     try:
         for sheet in w:
-            rows = iter(sheet.values)
-            names = [str(x or '').strip().casefold() for x in next(rows, [])]
-            head = [h for h in names if h]
-            j.check(len(set(head)) == len(head), '重名字段不能比较')
-            key = next((h for h in ('asin', 'sku', 'product_id', '客户搜索词', '单号', 'term', 'ref') if h in names), None)
-            group = [names.index(x) for x in ('店铺','store','站点','site',key) if x in names]
-            for i, row in enumerate(rows, 2):
-                if not any(v is not None for v in row):
+            max_row, max_col = sheet.max_row, sheet.max_column
+            if not max_row or not max_col:
+                continue
+            merged = {}
+            for rng in sheet.merged_cells.ranges:
+                val = sheet.cell(rng.min_row, rng.min_col).value
+                for r in range(rng.min_row, rng.max_row + 1):
+                    for c in range(rng.min_col, rng.max_col + 1):
+                        merged[r, c] = (rng.min_row, rng.min_col, val)
+            v_merges = [rng.max_row for rng in sheet.merged_cells.ranges if rng.min_row == 1 and 2 <= rng.max_row <= 4]
+            h_merge_r1 = max_row >= 2 and any(
+                rng.min_row == 1 and rng.max_row == 1 and rng.max_col > rng.min_col
+                for rng in sheet.merged_cells.ranges
+            )
+            header_rows = max(v_merges) if v_merges else (2 if h_merge_r1 else 1)
+            start_row = header_rows + 1
+            raw_h = []
+            for c in range(1, max_col + 1):
+                parts = []
+                for r in range(1, min(header_rows, max_row) + 1):
+                    if (r, c) in merged:
+                        v = merged[r, c][2] if merged[r, c][0] == r else None
+                    else:
+                        v = sheet.cell(r, c).value
+                    h = _norm_header(v)
+                    if h:
+                        parts.append(h)
+                base = parts[-1] if parts else ''
+                parent = '/'.join(parts[:-1]) if len(parts) > 1 else ''
+                raw_h.append((parent, base))
+            counts = defaultdict(int)
+            for _, base in raw_h:
+                if base:
+                    counts[base] += 1
+            names = []
+            seen = defaultdict(int)
+            for parent, base in raw_h:
+                if not base:
+                    names.append('')
                     continue
-                pk = tuple(str(row[k]).strip() for k in group if names[k] == key or row[k] is not None) if key else (f'row{i}',)
+                cand = f'{parent}/{base}' if counts[base] > 1 and parent and parent != base else base
+                seen[cand] += 1
+                names.append(cand if seen[cand] == 1 else f'{cand}#{seen[cand]}')
+            id_cols = [names.index(h) for h in ('asin', 'sku', 'msku', 'product_id', '客户搜索词', '单号', 'term', 'ref') if h in names]
+            scope_cols = [names.index(h) for h in ('店铺', 'store', '站点', 'site', '国家', 'marketplace', 'country') if h in names]
+            anchor_cols = [names.index(h) for h in (
+                '品名', '产品名称', '商品名称', '产品信息', '中文品名', '英文品名',
+                '型号', '规格', '款式', 'product_name', 'item_name', 'model',
+            ) if h in names]
+            for idx_c, h in enumerate(names):
+                if '品名' in h and idx_c not in anchor_cols:
+                    anchor_cols.append(idx_c)
+            carry_anchors, carry_ids = {}, {}
+            dup_counts = defaultdict(int)
+            for i in range(start_row, max_row + 1):
+                raw_row = [sheet.cell(i, c).value for c in range(1, max_col + 1)]
+                if not any(v is not None and str(v).strip() != '' for v in raw_row):
+                    carry_anchors, carry_ids = {}, {}
+                    continue
+                eff_row = [
+                    merged[i, c][2] if (i, c) in merged and merged[i, c][0] >= start_row else raw_row[c - 1]
+                    for c in range(1, max_col + 1)
+                ]
+                has_id = any(_norm_key_val(eff_row[k]) for k in id_cols)
+                has_anchor = any(_norm_key_val(eff_row[k]) for k in anchor_cols)
+                if has_id or has_anchor:
+                    carry_anchors = {k: _norm_key_val(eff_row[k]) for k in anchor_cols if _norm_key_val(eff_row[k])}
+                    carry_ids = {k: _norm_key_val(eff_row[k]) for k in id_cols if _norm_key_val(eff_row[k])}
+                elif any(_norm_key_val(eff_row[k]) for k in scope_cols) and (carry_anchors or carry_ids):
+                    for k, val in carry_anchors.items():
+                        eff_row[k] = val
+                    for k, val in carry_ids.items():
+                        eff_row[k] = val
+                scopes = tuple(_norm_key_val(eff_row[k]) for k in scope_cols if _norm_key_val(eff_row[k]))
+                chosen_id = next((_norm_key_val(eff_row[k]) for k in id_cols if _norm_key_val(eff_row[k])), None)
+                anchors = tuple(_norm_key_val(eff_row[k]) for k in anchor_cols if _norm_key_val(eff_row[k]))
+                explicit_id = chosen_id is not None
+                if explicit_id:
+                    pk = (*scopes, chosen_id)
+                elif anchors:
+                    pk = (*scopes, *anchors)
+                else:
+                    pk = (f'row{i}', *scopes)
                 idx = sheet.title, pk
-                j.check(idx not in keys and all(x and x != 'None' for x in pk), '缺失或重复主键')
+                if idx in keys:
+                    if header_rows == 1 and explicit_id:
+                        j.check(False, '缺失或重复主键')
+                    dup_counts[idx] += 1
+                    pk = (*pk, f'#{dup_counts[idx]}')
+                    idx = sheet.title, pk
+                j.check(all(x and x != 'None' for x in pk), '缺失或重复主键')
                 keys.add(idx)
-                for k, v in enumerate(row):
+                for k, v in enumerate(raw_row):
                     if v is not None:
-                        result[sheet.title, pk if names[k] else (f'row{i}',), names[k] or f'#{k}'] = str(v) if not isinstance(v, (float,int)) else v
+                        col = names[k] if k < len(names) and names[k] else f'#{k}'
+                        row_pk = pk if (k < len(names) and names[k]) else (f'row{i}',)
+                        result[sheet.title, row_pk, col] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)
     finally:
         w.close()
     return keys, result
